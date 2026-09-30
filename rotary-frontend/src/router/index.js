@@ -20,6 +20,12 @@ const routes = [
     meta: { requiresAuth: true }
   },
   {
+    path: '/admin/dokumente',
+    name: 'documents',
+    component: () => import('@/views/V15Documents.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
     path: '/admin/upload',
     name: 'upload',
     component: () => import('@/views/V11Upload.vue'),
@@ -41,6 +47,18 @@ const routes = [
     path: '/admin/users',
     name: 'users',
     component: () => import('@/views/V14Users.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/admin/units',
+    name: 'units',
+    component: () => import('@/views/V16Units.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/admin/stories',
+    name: 'stories',
+    component: () => import('@/views/V17Stories.vue'),
     meta: { requiresAuth: true }
   },
   {

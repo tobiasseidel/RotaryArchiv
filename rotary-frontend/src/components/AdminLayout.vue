@@ -15,7 +15,7 @@ const navGroups = [
   {
     label: 'Dokumente',
     items: [
-      { label: 'Übersicht', icon: '☰', disabled: true },
+      { path: '/admin/dokumente', label: 'Übersicht', icon: '☰' },
       { path: '/admin/upload', label: 'Upload', icon: '↑' },
       { path: '/admin/queue', label: 'Queue', icon: '◉' },
     ]
@@ -30,7 +30,7 @@ const navGroups = [
   {
     label: 'Erschließung',
     items: [
-      { label: 'Units', icon: '□', disabled: true },
+      { path: '/admin/units', label: 'Units', icon: '□' },
       { label: 'Personen', icon: '○', disabled: true },
       { label: 'BBoxen', icon: '▭', disabled: true },
       { label: 'Karte', icon: '◈', disabled: true },
@@ -48,7 +48,7 @@ const navGroups = [
   {
     label: 'Stories',
     items: [
-      { label: 'Stories', icon: '❦', disabled: true },
+      { path: '/admin/stories', label: 'Stories', icon: '❦' },
       { path: '/admin/notizen', label: 'Notizen', icon: '✎' },
     ]
   },
