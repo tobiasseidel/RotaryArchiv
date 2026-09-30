@@ -4,6 +4,7 @@ import { ref, computed } from 'vue'
 export const useAdminStore = defineStore('admin', () => {
   const documents = ref([])
   const jobs = ref([])
+  const users = ref([])
   const loading = ref(false)
   const error = ref(null)
 
@@ -117,9 +118,77 @@ export const useAdminStore = defineStore('admin', () => {
     jobs.value.filter(j => j.status === 'FAILED')
   )
 
+  async function fetchUsers() {
+    loading.value = true
+    error.value = null
+    try {
+      const response = await fetch('/auth/users', { credentials: 'include' })
+      if (!response.ok) throw new Error('Fehler beim Laden der Benutzer')
+      users.value = await response.json()
+    } catch (err) {
+      error.value = err.message
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function createUser(data) {
+    const response = await fetch('/auth/users', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    })
+    if (!response.ok) {
+      const err = await response.json()
+      throw new Error(err.detail || 'Fehler beim Erstellen')
+    }
+    return await response.json()
+  }
+
+  async function updateUser(userId, data) {
+    const response = await fetch(`/auth/users/${userId}`, {
+      method: 'PUT',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    })
+    if (!response.ok) {
+      const err = await response.json()
+      throw new Error(err.detail || 'Fehler beim Aktualisieren')
+    }
+    return await response.json()
+  }
+
+  async function deleteUser(userId) {
+    const response = await fetch(`/auth/users/${userId}`, {
+      method: 'DELETE',
+      credentials: 'include'
+    })
+    if (!response.ok) {
+      const err = await response.json()
+      throw new Error(err.detail || 'Fehler beim Löschen')
+    }
+  }
+
+  async function resetPassword(userId, newPassword) {
+    const response = await fetch(`/auth/users/${userId}/reset-password`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newPassword)
+    })
+    if (!response.ok) {
+      const err = await response.json()
+      throw new Error(err.detail || 'Fehler beim Zurücksetzen')
+    }
+    return await response.json()
+  }
+
   return {
     documents,
     jobs,
+    users,
     loading,
     error,
     uploadDocument,
@@ -127,6 +196,11 @@ export const useAdminStore = defineStore('admin', () => {
     fetchJobs,
     batchUpdateJobs,
     prioritizeJob,
+    fetchUsers,
+    createUser,
+    updateUser,
+    deleteUser,
+    resetPassword,
     pendingJobs,
     runningJobs,
     completedJobs,
