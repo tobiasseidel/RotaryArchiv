@@ -14,12 +14,14 @@ from sqlalchemy.orm import Session
 from src.rotary_archiv.api.schemas import (
     LoginRequest,
     LoginResponse,
+    ProfileUpdate,
     UserCreate,
     UserResponse,
     UserUpdate,
 )
 from src.rotary_archiv.core.database import get_db
 from src.rotary_archiv.core.models import User, UserRole
+from src.rotary_archiv.core.permissions import Permissions, has_permission
 from src.rotary_archiv.services.auth_service import (
     InactiveUserError,
     InvalidCredentialsError,
@@ -29,8 +31,10 @@ from src.rotary_archiv.services.auth_service import (
     create_user,
     delete_user,
     get_user,
+    hash_password,
     list_users,
     update_user,
+    verify_password,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -119,6 +123,23 @@ def require_editor(user: User = Depends(get_current_user)) -> User:
     return user
 
 
+def require_permission(allowed_roles: list[str]):
+    """
+    Factory für rollenbasierte Berechtigung.
+    usage: Depends(require_permission(Permissions.USER_LIST))
+    """
+
+    def _check(user: User = Depends(get_current_user)) -> User:
+        if not has_permission(user.role.value, allowed_roles):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Keine Berechtigung",
+            )
+        return user
+
+    return _check
+
+
 # ─── Auth Endpoints ──────────────────────────────────────────────────────────
 
 
@@ -166,16 +187,44 @@ def get_me(user: User = Depends(get_current_user)):
     return UserResponse.model_validate(user)
 
 
-# ─── User Management (Admin) ──────────────────────────────────────────────────
+@router.put("/me", response_model=UserResponse)
+def update_me(
+    request: ProfileUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Eigenes Profil aktualisieren (Display-Name und/oder Passwort)."""
+    if request.display_name is not None:
+        user.display_name = request.display_name
+
+    if request.new_password is not None:
+        if not request.current_password:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Aktuelles Passwort erforderlich",
+            )
+        if not verify_password(request.current_password, user.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Aktuelles Passwort ist falsch",
+            )
+        user.password_hash = hash_password(request.new_password)
+
+    db.commit()
+    db.refresh(user)
+    return UserResponse.model_validate(user)
+
+
+# ─── User Management ──────────────────────────────────────────────────────
 
 
 @router.get("/users", response_model=list[UserResponse])
 def list_all_users(
     include_inactive: bool = False,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    _user: User = Depends(require_permission(Permissions.USER_LIST)),
 ):
-    """Alle Benutzer auflisten (nur Admin)."""
+    """Alle Benutzer auflisten."""
     users = list_users(db, include_inactive=include_inactive)
     return [UserResponse.model_validate(u) for u in users]
 
@@ -184,9 +233,9 @@ def list_all_users(
 def create_new_user(
     request: UserCreate,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    _user: User = Depends(require_permission(Permissions.USER_CREATE)),
 ):
-    """Neuen Benutzer erstellen (nur Admin)."""
+    """Neuen Benutzer erstellen."""
     try:
         role = UserRole(request.role)
         user = create_user(
@@ -208,9 +257,9 @@ def create_new_user(
 def get_user_detail(
     user_id: int,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    _user: User = Depends(require_permission(Permissions.USER_LIST)),
 ):
-    """Benutzer-Details abrufen (nur Admin)."""
+    """Benutzer-Details abrufen."""
     try:
         user = get_user(db, user_id)
         return UserResponse.model_validate(user)
@@ -226,9 +275,9 @@ def update_user_detail(
     user_id: int,
     request: UserUpdate,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    _user: User = Depends(require_permission(Permissions.USER_UPDATE)),
 ):
-    """Benutzer aktualisieren (nur Admin)."""
+    """Benutzer aktualisieren."""
     try:
         role = UserRole(request.role) if request.role else None
         user = update_user(
@@ -251,9 +300,9 @@ def update_user_detail(
 def delete_user_detail(
     user_id: int,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    _user: User = Depends(require_permission(Permissions.USER_DELETE)),
 ):
-    """Benutzer löschen (nur Admin)."""
+    """Benutzer löschen."""
     try:
         delete_user(db, user_id)
     except UserNotFoundError as err:
@@ -268,9 +317,9 @@ def reset_password(
     user_id: int,
     password: str,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    _user: User = Depends(require_permission(Permissions.USER_RESET_PASSWORD)),
 ):
-    """Passwort zurücksetzen (nur Admin)."""
+    """Passwort zurücksetzen."""
     try:
         update_user(db, user_id, password=password)
         return {"message": "Passwort erfolgreich zurückgesetzt"}

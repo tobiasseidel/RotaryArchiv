@@ -524,6 +524,14 @@ class UserUpdate(BaseModel):
     password: str | None = Field(default=None, min_length=6)
 
 
+class ProfileUpdate(BaseModel):
+    """Eigenes Profil aktualisieren"""
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=255)
+    current_password: str | None = Field(default=None)
+    new_password: str | None = Field(default=None, min_length=6)
+
+
 # NOTE: Folgende Schemas sind vorerst nicht verwendet (für später):
 # - Entity Schemas (Entity, EntityCreate, EntityResponse, etc.)
 # - Annotation Schemas (Annotation, AnnotationCreate, AnnotationResponse, etc.)

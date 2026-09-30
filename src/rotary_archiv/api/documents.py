@@ -14,6 +14,7 @@ from fastapi import (
 )
 from sqlalchemy.orm import Session
 
+from src.rotary_archiv.api.auth import require_permission
 from src.rotary_archiv.api.schemas import (
     ComposedUnitOverviewItem,
     DocumentListEntry,
@@ -32,6 +33,7 @@ from src.rotary_archiv.core.models import (
     DocumentUnit,
     DocumentUnitSuggestion,
 )
+from src.rotary_archiv.core.permissions import Permissions
 from src.rotary_archiv.services import document_service
 from src.rotary_archiv.services.document_service import (
     DocumentNotFoundError,
@@ -50,6 +52,7 @@ router = APIRouter(prefix="/api/documents", tags=["documents"])
 async def create_document(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_CREATE)),
 ):
     """
     Lade neues Dokument hoch
@@ -98,6 +101,7 @@ def list_documents_summary(
     limit: int = 500,
     status_filter: DocumentStatus | None = None,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_VIEW)),
 ):
     """
     Leichte Liste aller Dokumente (id, filename, title, status) für Dropdowns.
@@ -120,6 +124,7 @@ def list_documents(
     limit: int = 100,
     status_filter: DocumentStatus | None = None,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_VIEW)),
 ):
     """
     Liste alle Dokumente (vollständige Response inkl. Metadaten).
@@ -131,7 +136,11 @@ def list_documents(
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
-def get_document(document_id: int, db: Session = Depends(get_db)):
+def get_document(
+    document_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_VIEW)),
+):
     """
     Hole einzelnes Dokument
     """
@@ -142,7 +151,11 @@ def get_document(document_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{document_id}/units", response_model=list[DocumentUnitResponse])
-def get_document_units(document_id: int, db: Session = Depends(get_db)):
+def get_document_units(
+    document_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_VIEW)),
+):
     """
     Hole alle Content-Analyse-Einheiten (document_units) für ein Dokument.
     """
@@ -157,7 +170,12 @@ def get_document_units(document_id: int, db: Session = Depends(get_db)):
     "/{document_id}/units/{unit_id}",
     response_model=DocumentUnitResponse,
 )
-def get_document_unit(document_id: int, unit_id: int, db: Session = Depends(get_db)):
+def get_document_unit(
+    document_id: int,
+    unit_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_VIEW)),
+):
     """Hole eine einzelne Content-Analyse-Einheit."""
     unit = (
         db.query(DocumentUnit)
@@ -178,7 +196,11 @@ def get_document_unit(document_id: int, unit_id: int, db: Session = Depends(get_
     "/{document_id}/unassigned-pages",
     response_model=list[UnassignedPageItem],
 )
-def get_unassigned_pages(document_id: int, db: Session = Depends(get_db)):
+def get_unassigned_pages(
+    document_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_VIEW)),
+):
     """
     Seiten des Dokuments, die noch keiner DocumentUnit zugeordnet sind.
     Pro Seite wird full_text (BBox-Inhalt in Lesereihenfolge) mitgeliefert
@@ -202,7 +224,11 @@ def get_unassigned_pages(document_id: int, db: Session = Depends(get_db)):
     "/{document_id}/unit-suggestions",
     response_model=list[DocumentUnitSuggestionResponse],
 )
-def get_unit_suggestions(document_id: int, db: Session = Depends(get_db)):
+def get_unit_suggestions(
+    document_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_VIEW)),
+):
     """Liste aller Einheiten-Vorschläge für das Dokument."""
     document = db.query(Document).filter(Document.id == document_id).first()
     if not document:
@@ -222,7 +248,11 @@ def get_unit_suggestions(document_id: int, db: Session = Depends(get_db)):
     "/{document_id}/unit-suggestions/accept-all",
     response_model=list[DocumentUnitResponse],
 )
-def accept_all_unit_suggestions(document_id: int, db: Session = Depends(get_db)):
+def accept_all_unit_suggestions(
+    document_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_UPDATE)),
+):
     """Alle Vorschläge des Dokuments in DocumentUnits überführen und Vorschläge löschen."""
     document = db.query(Document).filter(Document.id == document_id).first()
     if not document:
@@ -259,7 +289,10 @@ def accept_all_unit_suggestions(document_id: int, db: Session = Depends(get_db))
     status_code=status.HTTP_201_CREATED,
 )
 def accept_unit_suggestion(
-    document_id: int, suggestion_id: int, db: Session = Depends(get_db)
+    document_id: int,
+    suggestion_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_UPDATE)),
 ):
     """Einen Vorschlag in eine DocumentUnit überführen und Vorschlag löschen."""
     suggestion = (
@@ -292,7 +325,10 @@ def accept_unit_suggestion(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def reject_unit_suggestion(
-    document_id: int, suggestion_id: int, db: Session = Depends(get_db)
+    document_id: int,
+    suggestion_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_UPDATE)),
 ):
     """Einzelnen Vorschlag verwerfen."""
     suggestion = (
@@ -319,7 +355,10 @@ def reject_unit_suggestion(
     status_code=status.HTTP_201_CREATED,
 )
 def create_document_unit(
-    document_id: int, body: DocumentUnitCreate, db: Session = Depends(get_db)
+    document_id: int,
+    body: DocumentUnitCreate,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_UPDATE)),
 ):
     """Einheit manuell anlegen (Seiten auswählen)."""
     try:
@@ -342,6 +381,7 @@ def update_document_unit(
     unit_id: int,
     body: DocumentUnitUpdate,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_UPDATE)),
 ):
     """Einheit bearbeiten (Seiten/Inhalt)."""
     try:
@@ -359,7 +399,12 @@ def update_document_unit(
     "/{document_id}/units/{unit_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-def delete_document_unit(document_id: int, unit_id: int, db: Session = Depends(get_db)):
+def delete_document_unit(
+    document_id: int,
+    unit_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_UPDATE)),
+):
     """Einheit löschen."""
     try:
         document_service.delete_document_unit(db, document_id, unit_id)
@@ -371,7 +416,11 @@ def delete_document_unit(document_id: int, unit_id: int, db: Session = Depends(g
     "/{document_id}/composed-overview",
     response_model=list[ComposedUnitOverviewItem],
 )
-def get_composed_overview(document_id: int, db: Session = Depends(get_db)):
+def get_composed_overview(
+    document_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_VIEW)),
+):
     """
     Übersicht der zusammengesetzten Dokument-Einheiten inkl. Volltext (BBox-Inhalt
     in Lesereihenfolge) zur geordneten Analyse.
@@ -385,7 +434,10 @@ def get_composed_overview(document_id: int, db: Session = Depends(get_db)):
 
 @router.put("/{document_id}", response_model=DocumentResponse)
 def update_document(
-    document_id: int, document_update: DocumentUpdate, db: Session = Depends(get_db)
+    document_id: int,
+    document_update: DocumentUpdate,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_UPDATE)),
 ):
     """
     Aktualisiere Dokument
@@ -407,7 +459,11 @@ def update_document(
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_document(document_id: int, db: Session = Depends(get_db)):
+def delete_document(
+    document_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_DELETE)),
+):
     """
     Lösche Dokument und alle zugehörigen Daten
     """
@@ -428,6 +484,7 @@ def delete_document(document_id: int, db: Session = Depends(get_db)):
 async def create_page_jobs(
     document_id: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.OCR_JOB_START)),
 ):
     """
     Erstelle seitenweise OCR-Jobs für ein bestehendes PDF-Dokument nachträglich
@@ -459,6 +516,7 @@ async def process_ocr(
     language: str = "deu+eng",
     use_correction: bool = True,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.OCR_JOB_START)),
 ):
     """
     Führe OCR auf Dokument aus (DEPRECATED: Verwende /api/ocr/documents/{id}/process)
@@ -495,7 +553,11 @@ async def process_ocr(
 
 
 @router.post("/{document_id}/classify", response_model=DocumentResponse)
-def classify_document(document_id: int, db: Session = Depends(get_db)):
+def classify_document(
+    document_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.DOCUMENT_UPDATE)),
+):
     """
     Klassifiziere Dokument
     """

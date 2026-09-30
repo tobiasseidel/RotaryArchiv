@@ -3,14 +3,34 @@ Tests für Documents API Endpoints
 """
 
 import io
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 import pytest
 
+from src.rotary_archiv.api.auth import get_current_user
 from src.rotary_archiv.main import app
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _authenticated_user():
+    """Documents-Endpunkte sind rollenbasiert geschützt (require_permission).
+
+    Die Factory-Closures sind nicht per app.dependency_overrides erreichbar,
+    deshalb wird die darunterliegende Auth-Abhängigkeit überschrieben.
+    """
+    fake_user = SimpleNamespace(
+        id=0,
+        username="test",
+        role=SimpleNamespace(value="admin"),
+        is_active=True,
+    )
+    app.dependency_overrides[get_current_user] = lambda: fake_user
+    yield
+    app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.api
