@@ -92,6 +92,22 @@ export function useApi() {
     }
   }
 
+  const EMPTY_REGIONS = { regions: [], counts: { text: 0, note: 0, story: 0, entity: 0 } }
+
+  async function getPageRegions(unitId, pageNumber) {
+    if (USE_MOCK) return { ...EMPTY_REGIONS, regions: [] }
+    try {
+      const res = await fetch(`${API_BASE}/documents/${unitId}/pages/${pageNumber}/regions`)
+      if (res.status === 404) return { ...EMPTY_REGIONS }
+      if (!res.ok) throw new Error(`Regions konnten nicht geladen werden (${res.status})`)
+      return await res.json()
+    } catch (e) {
+      error.value = e.message
+      // Viewer soll auch ohne Regions funktionieren
+      return { ...EMPTY_REGIONS }
+    }
+  }
+
   async function getFeatured() {
     if (USE_MOCK) return featuredJson
     const res = await fetch(`${API_BASE}/featured`)
@@ -157,6 +173,7 @@ export function useApi() {
     getPerson,
     getDocuments,
     getDocument,
+    getPageRegions,
     getFeatured,
     getFeaturedStory,
     getStories,

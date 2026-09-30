@@ -1,32 +1,77 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
+import EpochBadge from './EpochBadge.vue'
+import PageRegionsOverlay from './PageRegionsOverlay.vue'
+import LayerToggles from './LayerToggles.vue'
+import RegionInfoBar from './RegionInfoBar.vue'
+import ScanReader from './ScanReader.vue'
+import { useApi } from '@/composables/useApi'
+import { useScanZoom } from '@/composables/useScanZoom'
 
 const props = defineProps({
   document: { type: Object, required: true },
   highlight: { type: String, default: null },
+  bbox: { type: String, default: null },
   startPage: { type: Number, default: 0 }
 })
 
-onMounted(() => {
-  window.addEventListener('mouseup', onMouseUp)
-  window.addEventListener('mousemove', onMouseMove)
-  if (props.startPage > 0 && props.startPage < pages.value.length) {
-    currentPageIdx.value = props.startPage
+const { getPageRegions } = useApi()
+const {
+  scanEl, stageEl, scale, transformStyle,
+  resetView, zoomIn, zoomOut, onWheel, onMouseDown, onClick, focusRegion
+} = useScanZoom()
+
+// ─── Layers (Ebenen) ────────────────────────────────────────────────────────
+
+const LAYER_STORAGE_KEY = 'rotary_viewer_layers'
+const DEFAULT_LAYERS = { text: true, note: true, story: true, entity: true }
+
+function loadLayers() {
+  try {
+    const raw = window.localStorage.getItem(LAYER_STORAGE_KEY)
+    if (raw) return { ...DEFAULT_LAYERS, ...JSON.parse(raw) }
+  } catch (e) {
+    /* egal - Defaults nutzen */
   }
-})
+  return { ...DEFAULT_LAYERS }
+}
+
+function persistLayers() {
+  try {
+    window.localStorage.setItem(LAYER_STORAGE_KEY, JSON.stringify({ ...layers }))
+  } catch (e) {
+    /* localStorage nicht verfügbar */
+  }
+}
+
+const layers = reactive(loadLayers())
+
+function toggleLayer(kind) {
+  layers[kind] = !layers[kind]
+  persistLayers()
+}
+
+function syncLayers(next) {
+  Object.assign(layers, next)
+  persistLayers()
+}
+
+// ─── Transkription + Highlight ──────────────────────────────────────────────
 
 function escapeHtml(str) {
-  const div = document.createElement('div')
-  div.appendChild(document.createTextNode(str))
+  const div = window.document.createElement('div')
+  div.appendChild(window.document.createTextNode(str))
   return div.innerHTML
 }
+
+const highlightQuery = ref(props.highlight)
 
 const highlightedTranscription = computed(() => {
   const text = props.document.transcription
   if (!text) return ''
   const escaped = escapeHtml(text)
-  if (!props.highlight) return escaped
-  const parts = props.highlight.split(' ')
+  if (!highlightQuery.value) return escaped
+  const parts = highlightQuery.value.split(' ')
   let result = escaped
   for (const part of parts) {
     if (part.length < 2) continue
@@ -39,109 +84,135 @@ function nameToSlug(name) {
   return name.toLowerCase().trim().replace(/[^a-z0-9\s-]/g, '').replace(/[\s-]+/g, '-').replace(/^-|-$/g, '')
 }
 
+// ─── Seiten + Regions ───────────────────────────────────────────────────────
+
 const activeTab = ref('scan')
 const currentPageIdx = ref(0)
-const scanEl = ref(null)
-const scale = ref(1)
-const panX = ref(0)
-const panY = ref(0)
-const isPanning = ref(false)
-const panStart = ref({ x: 0, y: 0 })
+const imageFailed = ref(false)
+const readerOpen = ref(false)
 
 const pages = computed(() => props.document.pages || [])
 const currentPage = computed(() => pages.value[currentPageIdx.value] || {})
+
+const regions = ref([])
+const counts = ref({ text: 0, note: 0, story: 0, entity: 0 })
+const hovered = ref(null)
+const selected = ref(null)
+const targetId = ref(null)
+const deepBbox = ref(props.bbox)
+let deepLinkApplied = false
+
+const visibleRegions = computed(() => regions.value.filter(r => layers[r.kind] !== false))
+const activeRegion = computed(() => hovered.value || selected.value)
+
+async function loadRegions() {
+  const page = currentPage.value
+  if (!page || !page.page_number) {
+    regions.value = []
+    counts.value = { text: 0, note: 0, story: 0, entity: 0 }
+    return
+  }
+  const data = await getPageRegions(props.document.id, page.page_number)
+  regions.value = data.regions || []
+  counts.value = data.counts || { text: 0, note: 0, story: 0, entity: 0 }
+  applyDeepLink()
+}
+
+function ensureLayer(kind) {
+  if (layers[kind] === false) layers[kind] = true
+}
+
+/**
+ * Tiefen-Links: ?bbox=<region-id> springt direkt zur Box.
+ * Ohne bbox wird ?highlight= als Textsuche in den Boxen genutzt
+ * (z.B. aus Personen-Timeline oder Suchtreffern).
+ */
+function applyDeepLink() {
+  if (deepLinkApplied) return
+
+  if (deepBbox.value) {
+    const found = regions.value.find(r => r.id === deepBbox.value)
+    if (!found) return // Seite evtl. noch nicht geladen
+    deepLinkApplied = true
+    deepBbox.value = null
+    ensureLayer(found.kind)
+    selected.value = found
+    targetId.value = found.id
+    focusRegion(found.bbox, 1.75)
+    return
+  }
+
+  if (props.highlight && regions.value.length) {
+    const needle = props.highlight.toLowerCase()
+    const found = regions.value.find(r => (r.text || '').toLowerCase().includes(needle))
+    deepLinkApplied = true
+    if (found) {
+      ensureLayer(found.kind)
+      selected.value = found
+      targetId.value = found.id
+      focusRegion(found.bbox, 1.75)
+    }
+  }
+}
+
+function selectRegion(region) {
+  selected.value = region
+  targetId.value = null
+  if (region.kind === 'text' && region.text) {
+    // Text-Box -> passende Stelle in der Transkription markieren
+    highlightQuery.value = region.text
+    scrollToMark()
+  }
+}
+
+async function scrollToMark() {
+  await nextTick()
+  const el = window.document.querySelector('.transcription-wrapper .tx-highlight')
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+function clearSelection() {
+  selected.value = null
+}
+
+watch(currentPageIdx, () => {
+  resetView()
+  imageFailed.value = false
+  selected.value = null
+  hovered.value = null
+  targetId.value = null
+  loadRegions()
+})
+
+// ─── Seiten-Navigation + Zoom ───────────────────────────────────────────────
+
+function prevPage() {
+  if (currentPageIdx.value > 0) currentPageIdx.value--
+}
+
+function nextPage() {
+  if (currentPageIdx.value < pages.value.length - 1) currentPageIdx.value++
+}
+
+function handleImageError() {
+  imageFailed.value = true
+}
+
+function openReader() {
+  readerOpen.value = true
+}
+
+onMounted(() => {
+  if (props.startPage > 0 && props.startPage < pages.value.length) {
+    currentPageIdx.value = props.startPage
+  }
+  loadRegions()
+})
 
 const formattedDate = computed(() => {
   if (!props.document.date) return ''
   const d = new Date(props.document.date)
   return d.toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })
-})
-
-const transformStyle = computed(() => ({
-  transform: `translate(${panX.value}px, ${panY.value}px) scale(${scale.value})`,
-  cursor: scale.value > 1 ? 'grab' : 'zoom-in',
-}))
-
-const zoomLevels = [0.5, 0.75, 1, 1.5, 2, 3, 4]
-
-function prevPage() {
-  resetView()
-  if (currentPageIdx.value > 0) currentPageIdx.value--
-}
-
-function nextPage() {
-  resetView()
-  if (currentPageIdx.value < pages.value.length - 1) currentPageIdx.value++
-}
-
-function handleImageError(e) {
-  e.target.style.display = 'none'
-  const placeholder = e.target.parentElement.querySelector('.scan-placeholder')
-  if (placeholder) placeholder.style.display = 'flex'
-}
-
-function zoomIn() {
-  const i = zoomLevels.findIndex(z => z > scale.value)
-  if (i !== -1) scale.value = zoomLevels[i]
-}
-
-function zoomOut() {
-  const i = zoomLevels.findIndex(z => z >= scale.value)
-  if (i > 0) scale.value = zoomLevels[i - 1]
-}
-
-function zoomToFit() {
-  scale.value = 1
-  panX.value = 0
-  panY.value = 0
-}
-
-function resetView() {
-  scale.value = 1
-  panX.value = 0
-  panY.value = 0
-}
-
-function onWheel(e) {
-  e.preventDefault()
-  const delta = -Math.sign(e.deltaY)
-  const rect = scanEl.value?.getBoundingClientRect()
-  if (!rect) return
-  const mx = e.clientX - rect.left
-  const my = e.clientY - rect.top
-  const oldScale = scale.value
-  const newScale = Math.min(4, Math.max(0.5, oldScale + delta * 0.25))
-  scale.value = newScale
-  panX.value = mx - (mx - panX.value) * (newScale / oldScale)
-  panY.value = my - (my - panY.value) * (newScale / oldScale)
-}
-
-function onMouseDown(e) {
-  if (scale.value <= 1) return
-  isPanning.value = true
-  panStart.value = { x: e.clientX - panX.value, y: e.clientY - panY.value }
-  if (scanEl.value) scanEl.value.style.cursor = 'grabbing'
-}
-
-function onMouseMove(e) {
-  if (!isPanning.value) return
-  panX.value = e.clientX - panStart.value.x
-  panY.value = e.clientY - panStart.value.y
-}
-
-function onMouseUp() {
-  isPanning.value = false
-  if (scanEl.value) scanEl.value.style.cursor = scale.value > 1 ? 'grab' : 'zoom-in'
-}
-
-function onClick(e) {
-  if (isPanning.value) return
-  onWheel({ ...e, deltaY: -150, preventDefault: () => {} })
-}
-
-onUnmounted(() => {
-  window.removeEventListener('mouseup', onMouseUp)
-  window.removeEventListener('mousemove', onMouseMove)
 })
 </script>
 
@@ -178,13 +249,14 @@ onUnmounted(() => {
           @click="activeTab = 'persons'">Personen</button>
       </div>
 
-      <div class="dual-columns">
+      <div class="dual-columns" :class="'tab-' + activeTab">
         <div class="column column-scan">
           <div v-if="pages.length > 1" class="page-nav">
             <button class="page-nav-btn" :disabled="currentPageIdx === 0" @click="prevPage">&larr; Vorherige</button>
             <span class="page-nav-label">Seite {{ currentPageIdx + 1 }} / {{ pages.length }}</span>
             <button class="page-nav-btn" :disabled="currentPageIdx >= pages.length - 1" @click="nextPage">Nächste &rarr;</button>
           </div>
+
           <div class="scan-toolbar">
             <button class="toolbar-btn" title="Vergrößern" @click="zoomIn" :disabled="scale >= 4">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
@@ -193,15 +265,44 @@ onUnmounted(() => {
             <button class="toolbar-btn" title="Verkleinern" @click="zoomOut" :disabled="scale <= 0.5">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg>
             </button>
-            <button class="toolbar-btn" title="An Fenster anpassen" @click="zoomToFit">
+            <button class="toolbar-btn" title="Ansicht zurücksetzen" @click="resetView">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
             </button>
+
+            <span class="toolbar-sep" aria-hidden="true"></span>
+
+            <LayerToggles :layers="layers" :counts="counts" @toggle="toggleLayer" />
+
+            <button class="toolbar-btn toolbar-btn-wide" title="Scan im Vollbild lesen" @click="openReader">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+              <span class="toolbar-btn-text">Vollbild</span>
+            </button>
           </div>
+
+          <RegionInfoBar
+            :region="activeRegion"
+            :selected="!!selected && hovered?.id === selected.id"
+            @clear="clearSelection"
+          />
+
           <div class="scan-wrapper" ref="scanEl" @wheel.prevent="onWheel" @mousedown.prevent="onMouseDown" @click="onClick">
-            <img v-if="currentPage.image_url" :src="currentPage.image_url"
-              :alt="'Scan Seite ' + (currentPage.page_number || currentPageIdx + 1)"
-              class="scan-image" :style="transformStyle"
-              @error="handleImageError" draggable="false" />
+            <div v-if="currentPage.image_url && !imageFailed" class="scan-stage" ref="stageEl" :style="transformStyle">
+              <img
+                :src="currentPage.image_url"
+                :alt="'Scan Seite ' + (currentPage.page_number || currentPageIdx + 1)"
+                class="scan-image"
+                @error="handleImageError"
+                draggable="false"
+              />
+              <PageRegionsOverlay
+                v-if="visibleRegions.length"
+                :regions="visibleRegions"
+                :selected-id="selected?.id || null"
+                :target-id="targetId"
+                @select="selectRegion"
+                @hover="hovered = $event"
+              />
+            </div>
             <div v-else class="scan-placeholder">
               <p>Scan nicht verfügbar</p>
             </div>
@@ -218,7 +319,11 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="document.persons?.length" class="column column-persons">
+      <div
+        v-if="document.persons?.length"
+        class="column column-persons"
+        :class="{ 'mobile-visible': activeTab === 'persons' }"
+      >
         <h3 class="persons-title">Erwähnte Personen</h3>
         <ul class="persons-list">
           <li v-for="p in document.persons" :key="p.name" class="person-item">
@@ -230,6 +335,19 @@ onUnmounted(() => {
         </ul>
       </div>
     </div>
+
+    <ScanReader
+      v-if="readerOpen"
+      :document="document"
+      :start-page="currentPageIdx"
+      :initial-layers="layers"
+      :initial-regions="regions"
+      :initial-counts="counts"
+      :highlight="highlightQuery"
+      :bbox="deepBbox"
+      @update-layers="syncLayers"
+      @close="readerOpen = false"
+    />
   </div>
 </template>
 
@@ -310,11 +428,14 @@ onUnmounted(() => {
 
 .dual-columns {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* minmax(0, ...) statt 1fr: verhindert, dass der min-Content der Spalte
+     (Bild/Toolbar) die Grid-Spur aufbläht und aus dem Grid ausbricht. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-l);
 }
 
 .column {
+  min-width: 0;
   background: var(--color-surface);
   border-radius: 8px;
   padding: var(--space-l);
@@ -325,6 +446,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
   margin-bottom: var(--space-m);
 }
 
@@ -359,6 +482,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
+  flex-wrap: wrap;
   margin-bottom: var(--space-s);
 }
 
@@ -386,6 +510,17 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
+.toolbar-btn-wide {
+  width: auto;
+  padding: 0 var(--space-s);
+  gap: 6px;
+}
+
+.toolbar-btn-text {
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+}
+
 .toolbar-label {
   font-family: var(--font-sans);
   font-size: 0.8125rem;
@@ -394,7 +529,15 @@ onUnmounted(() => {
   text-align: center;
 }
 
+.toolbar-sep {
+  width: 1px;
+  height: 24px;
+  background: var(--color-border);
+  margin: 0 var(--space-xs);
+}
+
 .scan-wrapper {
+  min-width: 0;
   min-height: 400px;
   display: flex;
   align-items: center;
@@ -406,13 +549,21 @@ onUnmounted(() => {
   user-select: none;
 }
 
+.scan-stage {
+  position: relative;
+  display: inline-block;
+  /* Nie breiter als der Container - sonst sprengt das Bild die Spalte. */
+  max-width: 100%;
+  transform-origin: 0 0;
+  transition: transform 100ms ease-out;
+  will-change: transform;
+}
+
 .scan-image {
+  display: block;
   max-width: 100%;
   max-height: 600px;
   object-fit: contain;
-  transition: transform 100ms ease-out;
-  transform-origin: 0 0;
-  will-change: transform;
   pointer-events: none;
 }
 
@@ -495,17 +646,32 @@ onUnmounted(() => {
     display: flex;
   }
 
+  /* Eine Spalte: inaktive Spalten sind display:none, das Grid darf aber nur
+     noch eine Spur haben - sonst steht die sichtbare Spalte auf halber Breite
+     und bricht (über ihren min-Content) aus dem Grid aus. */
   .dual-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dual-columns .column-scan,
+  .dual-columns .column-transcription {
     display: none;
   }
 
-  .dual-columns.dual-tabs-active {
-    display: grid;
-    grid-template-columns: 1fr;
+  .dual-columns.tab-scan .column-scan {
+    display: block;
+  }
+
+  .dual-columns.tab-transcription .column-transcription {
+    display: block;
   }
 
   .column-persons {
     display: none;
+  }
+
+  .column-persons.mobile-visible {
+    display: block;
   }
 }
 </style>

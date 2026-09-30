@@ -18,7 +18,10 @@ from src.rotary_archiv.core.models import (
     OCRResult,
     Story,
 )
-from src.rotary_archiv.services import search_service
+from src.rotary_archiv.services import page_regions_service, search_service
+from src.rotary_archiv.services.page_regions_service import (
+    PageRegionsNotFoundError,
+)
 from src.rotary_archiv.services.search_service import (
     DocumentNotFoundError,
     PersonNotFoundError,
@@ -132,6 +135,29 @@ class FeaturedResponse(BaseModel):
     quote_source: str | None = None
     document_id: int | None = None
     person_slug: str | None = None
+
+
+class PageRegion(BaseModel):
+    """Eine sichtbare Box auf einer Scan-Seite (redigiert,0..1-Koordinaten)."""
+
+    id: str
+    kind: str  # text | note | story | entity
+    bbox: list[float]  # [x1, y1, x2, y2], y=0 oben
+    text: str | None = None
+    label: str | None = None
+    author: str | None = None
+    person_slug: str | None = None
+    story_slug: str | None = None
+    story_title: str | None = None
+
+
+class PageRegionsResponse(BaseModel):
+    page_id: int
+    page_number: int
+    document_id: int
+    image_url: str | None = None
+    counts: dict[str, int] = Field(default_factory=dict)
+    regions: list[PageRegion] = Field(default_factory=list)
 
 
 # ─── Stories ────────────────────────────────────────────────────────────────
@@ -378,6 +404,31 @@ def get_document(
         return DocumentDetail(**raw)
     except DocumentNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+
+
+@router.get(
+    "/documents/{unit_id}/pages/{page_number}/regions",
+    response_model=PageRegionsResponse,
+)
+def get_document_page_regions(
+    unit_id: int,
+    page_number: int,
+    db: Session = Depends(get_db),
+):
+    """
+    Öffentliche Regions-Boxen einer Seite für den Document-Viewer.
+
+    Enthält Text-Boxen (OCR), geteilte Notizen, Boxen publizierter Stories
+    und Erschließungs-Entity-Boxen - ohne interne Review-Metadaten.
+    Koordinaten sind auf 0..1 normalisiert (y=0 oben).
+    """
+    try:
+        raw = page_regions_service.get_page_regions(
+            db, unit_id=unit_id, page_number=page_number
+        )
+    except PageRegionsNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    return PageRegionsResponse(**raw)
 
 
 @router.get("/featured", response_model=FeaturedResponse)

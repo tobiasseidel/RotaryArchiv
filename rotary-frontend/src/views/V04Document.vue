@@ -11,6 +11,7 @@ const epochStore = useEpochStore()
 
 const id = computed(() => parseInt(route.params.id))
 const highlight = computed(() => route.query.highlight || null)
+const bbox = computed(() => route.query.bbox || null)
 const targetPage = computed(() => route.query.page ? parseInt(route.query.page) : null)
 const document = ref(null)
 const loading = ref(true)
@@ -54,7 +55,7 @@ onMounted(async () => {
       <RouterLink to="/" class="back-link">← Zurück zur Startseite</RouterLink>
     </div>
 
-    <DocumentDualView v-else :document="document" :highlight="highlight" :start-page="pageNavIndex" />
+    <DocumentDualView v-else :document="document" :highlight="highlight" :bbox="bbox" :start-page="pageNavIndex" />
   </div>
 </template>
 
