@@ -15,6 +15,7 @@ from src.rotary_archiv.api import (
     documents,
     erschliessung,
     erschliessung_overview,
+    notes,
     ocr,
     pages,
     quality,
@@ -124,6 +125,7 @@ app.include_router(
     tags=["erschliessung-overview"],
 )
 app.include_router(stories.router, tags=["stories"])
+app.include_router(notes.router, tags=["notes"])
 app.include_router(settings_api.router, tags=["settings"])
 
 # Public API v1 (unabhängig vom Admin-Backend)

@@ -212,6 +212,11 @@ class DocumentPage(Base):
         back_populates="document_page",
         cascade="all, delete-orphan",
     )
+    notes = relationship(
+        "BBox",
+        primaryjoin="BBox.page_id == DocumentPage.id",
+        viewonly=True,
+    )
 
     def __repr__(self) -> str:
         return f"<DocumentPage(id={self.id}, document_id={self.document_id}, page={self.page_number})>"
@@ -392,7 +397,13 @@ class BBox(Base):
     ocr_result_id = Column(
         Integer,
         ForeignKey("ocr_results.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,  # nullable für persönliche Notizen ohne OCR-Bezug
+        index=True,
+    )
+    page_id = Column(
+        Integer,
+        ForeignKey("document_pages.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
 
@@ -423,6 +434,7 @@ class BBox(Base):
     note_author = Column(String(255), nullable=True)
     note_text = Column(Text, nullable=True)
     note_created_at = Column(String(50), nullable=True)
+    shared = Column(Boolean, nullable=False, default=False, server_default="0")
 
     # Weitere Metadaten
     deskew_angle = Column(Float, nullable=True)  # Deskew-Winkel für diese Box
@@ -454,6 +466,7 @@ class BBox(Base):
     # Relationship
     ocr_result = relationship("OCRResult", back_populates="bboxes")
     story = relationship("Story", back_populates="notes")
+    page = relationship("DocumentPage", foreign_keys=[page_id], viewonly=True)
 
     def __repr__(self) -> str:
         return f"<BBox(id={self.id}, ocr_result_id={self.ocr_result_id}, box_type='{self.box_type}')>"

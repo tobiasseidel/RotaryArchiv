@@ -44,6 +44,12 @@ const routes = [
     meta: { requiresAuth: true }
   },
   {
+    path: '/admin/notizen',
+    name: 'notizen',
+    component: () => import('@/views/V18Notes.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
     path: '/person/:slug',
     name: 'person',
     component: () => import('@/views/V03Person.vue')

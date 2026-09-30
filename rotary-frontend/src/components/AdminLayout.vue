@@ -49,7 +49,7 @@ const navGroups = [
     label: 'Stories',
     items: [
       { label: 'Stories', icon: '❦', disabled: true },
-      { label: 'Notizen', icon: '✎', disabled: true },
+      { path: '/admin/notizen', label: 'Notizen', icon: '✎' },
     ]
   },
   {
