@@ -68,6 +68,12 @@ const routes = [
     meta: { requiresAuth: true }
   },
   {
+    path: '/admin/seiten',
+    name: 'pages-viewer',
+    component: () => import('@/views/V19Pages.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
     path: '/person/:slug',
     name: 'person',
     component: () => import('@/views/V03Person.vue')

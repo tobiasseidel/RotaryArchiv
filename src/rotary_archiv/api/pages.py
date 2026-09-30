@@ -2,6 +2,7 @@
 API Endpoints für Dokument-Seiten
 """
 
+from datetime import datetime
 import json
 import logging
 from pathlib import Path
@@ -11,6 +12,7 @@ import traceback
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
+from sqlalchemy import String, cast, func, or_
 from sqlalchemy.orm import Session
 
 try:
@@ -20,16 +22,31 @@ try:
 except ImportError:
     PIL_AVAILABLE = False
 
-from src.rotary_archiv.api.schemas import OCRResultResponse, PageInspectResponse
+from src.rotary_archiv.api.auth import require_permission
+from src.rotary_archiv.api.schemas import (
+    OCRResultResponse,
+    PageInspectResponse,
+    PageListEntry,
+    PageListResponse,
+    PageViewerResponse,
+)
 from src.rotary_archiv.config import settings
 from src.rotary_archiv.core.database import get_db
 from src.rotary_archiv.core.models import (
     Document,
     DocumentPage,
     DocumentStatus,
+    DocumentUnit,
     OCRJob,
     OCRJobStatus,
     OCRResult,
+)
+from src.rotary_archiv.core.permissions import Permissions
+from src.rotary_archiv.services.page_regions_service import (
+    PageViewerNotFoundError,
+)
+from src.rotary_archiv.services.page_regions_service import (
+    get_page_viewer as build_page_viewer_data,
 )
 from src.rotary_archiv.utils.bbox_reading_order import sort_bboxes_reading_order
 from src.rotary_archiv.utils.file_handler import get_file_path
@@ -47,6 +64,9 @@ from src.rotary_archiv.utils.pdf_splitter import PDF2IMAGE_AVAILABLE, PDFSplitte
 from src.rotary_archiv.utils.pdf_utils import extract_page_as_image
 
 router = APIRouter(prefix="/api/pages", tags=["pages"])
+
+# Seiten-Viewer & Seitenliste sind nur nach Login erreichbar (admin/editor/viewer).
+require_page_view = require_permission(Permissions.PAGE_VIEW)
 
 
 class MergePagesRequest(BaseModel):
@@ -578,6 +598,166 @@ def get_review_pages(db: Session = Depends(get_db)):
         ) from None
 
 
+_PAGE_SORTS = {
+    "recent": (DocumentPage.created_at.desc(), DocumentPage.id.desc()),
+    "oldest": (DocumentPage.created_at.asc(), DocumentPage.id.asc()),
+    "document": (
+        Document.filename.asc(),
+        DocumentPage.page_number.asc(),
+        DocumentPage.id.asc(),
+    ),
+}
+
+
+def _page_units_map(db: Session) -> dict[int, list[int]]:
+    """page_id -> [unit_id, ...] aus den JSON-`page_ids` der Units."""
+    mapping: dict[int, list[int]] = {}
+    for unit_id, page_ids in db.query(DocumentUnit.id, DocumentUnit.page_ids).all():
+        for pid in page_ids or []:
+            try:
+                mapping.setdefault(int(pid), []).append(unit_id)
+            except (TypeError, ValueError):
+                continue
+    return mapping
+
+
+@router.get("", response_model=PageListResponse)
+def list_all_pages(
+    limit: int = Query(60, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    document_id: int | None = Query(None, description="Nur Seiten eines Dokuments"),
+    q: str | None = Query(None, description="Suche in Titel/Dateiname oder Seiten-ID"),
+    has_bbox: bool | None = Query(
+        None, description="Nur Seiten mit (true) bzw. ohne (false) BBox-Daten"
+    ),
+    has_ocr: bool | None = Query(
+        None, description="Nur Seiten mit (true) bzw. ohne (false) OCR-Ergebnis"
+    ),
+    only_unassigned: bool = Query(
+        False, description="Nur Seiten, die in keiner DocumentUnit stecken"
+    ),
+    sort: str = Query("recent", pattern="^(recent|oldest|document)$"),
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
+) -> PageListResponse:
+    """Alle Seiten aus den PDFs (paginiert) - auch ohne OCR und ohne Unit.
+
+    Grundlage des Admin Page Viewers: jede extrahierte Seite, unabhängig
+    davon, ob daraus eine (veröffentlichte) Dokument-Unit wurde.
+    """
+    query = db.query(DocumentPage, Document).join(
+        Document, DocumentPage.document_id == Document.id
+    )
+
+    if document_id is not None:
+        query = query.filter(DocumentPage.document_id == document_id)
+
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                Document.filename.ilike(term),
+                Document.title.ilike(term),
+                cast(DocumentPage.id, String).like(term),
+            )
+        )
+
+    if has_bbox is not None:
+        bbox_exists = (
+            db.query(OCRResult.id)
+            .filter(
+                OCRResult.document_page_id == DocumentPage.id,
+                OCRResult.bbox_data.isnot(None),
+            )
+            .exists()
+        )
+        query = query.filter(bbox_exists if has_bbox else ~bbox_exists)
+
+    if has_ocr is not None:
+        ocr_exists = (
+            db.query(OCRResult.id)
+            .filter(OCRResult.document_page_id == DocumentPage.id)
+            .exists()
+        )
+        query = query.filter(ocr_exists if has_ocr else ~ocr_exists)
+
+    units_by_page = _page_units_map(db)
+    if only_unassigned and units_by_page:
+        query = query.filter(DocumentPage.id.notin_(list(units_by_page)))
+
+    total = query.count()
+    rows = query.order_by(*_PAGE_SORTS[sort]).offset(offset).limit(limit).all()
+
+    # OCR-Metadaten nur für den sichtbaren Ausschnitt (3 Queries statt N).
+    page_ids = [page.id for page, _ in rows]
+    ocr_counts: dict[int, int] = {}
+    last_ocr: dict[int, "datetime"] = {}
+    bbox_ids: set[int] = set()
+    if page_ids:
+        for pid, cnt, last in (
+            db.query(
+                OCRResult.document_page_id,
+                func.count(OCRResult.id),
+                func.max(OCRResult.created_at),
+            )
+            .filter(OCRResult.document_page_id.in_(page_ids))
+            .group_by(OCRResult.document_page_id)
+            .all()
+        ):
+            ocr_counts[pid] = cnt
+            last_ocr[pid] = last
+        bbox_ids = {
+            row[0]
+            for row in db.query(OCRResult.document_page_id)
+            .filter(
+                OCRResult.document_page_id.in_(page_ids),
+                OCRResult.bbox_data.isnot(None),
+            )
+            .distinct()
+            .all()
+        }
+
+    entries = []
+    for page, document in rows:
+        unit_ids = units_by_page.get(page.id, [])
+        entries.append(
+            PageListEntry(
+                id=page.id,
+                document_id=document.id,
+                document_title=document.title or document.filename,
+                document_filename=document.filename,
+                page_number=page.page_number,
+                file_type=page.file_type,
+                is_extracted=bool(page.is_extracted),
+                has_ocr=ocr_counts.get(page.id, 0) > 0,
+                has_bbox=page.id in bbox_ids,
+                ocr_count=ocr_counts.get(page.id, 0),
+                last_ocr_at=last_ocr.get(page.id),
+                unit_ids=unit_ids,
+                assigned=bool(unit_ids),
+                preview_url=f"/api/pages/{page.id}/preview",
+                created_at=page.created_at,
+            )
+        )
+
+    return PageListResponse(total=total, limit=limit, offset=offset, pages=entries)
+
+
+@router.get("/{page_id}/viewer", response_model=PageViewerResponse)
+def get_page_viewer(
+    page_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
+) -> PageViewerResponse:
+    """Seitenbild + alle Boxen inkl. Review-Status für den Admin-Viewer."""
+    try:
+        return build_page_viewer_data(db, page_id)
+    except PageViewerNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Seite nicht gefunden"
+        ) from exc
+
+
 @router.get("/{page_id}/preview")
 def get_page_preview(
     page_id: int, thumbnail: bool = False, db: Session = Depends(get_db)
@@ -1034,7 +1214,6 @@ def merge_pages(request: MergePagesRequest, db: Session = Depends(get_db)):
 
     # Erstelle zusammengesetztes Dokument
     # Für jetzt: Wir verknüpfen die Seiten nur, später können wir ein neues PDF erstellen
-    from datetime import datetime
     import uuid
 
     # Erstelle neues Dokument (Platzhalter)

@@ -23,6 +23,7 @@ const navGroups = [
   {
     label: 'Seiten',
     items: [
+      { path: '/admin/seiten', label: 'Alle Seiten', icon: '▦' },
       { label: 'Review', icon: '✓', disabled: true },
       { label: 'Qualität', icon: '◆', disabled: true },
     ]

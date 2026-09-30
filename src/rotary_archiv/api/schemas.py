@@ -386,6 +386,84 @@ class DocumentPagePublic(BaseModel):
 
 
 # Page Inspect Schema
+class PageListEntry(BaseModel):
+    """Eintrag der Admin-Seitenliste (alle PDF-Seiten, nicht nur Units)."""
+
+    id: int
+    document_id: int
+    document_title: str = ""
+    document_filename: str = ""
+    page_number: int | None = None
+    file_type: str = ""
+    is_extracted: bool = False
+    has_ocr: bool = False
+    has_bbox: bool = False
+    ocr_count: int = 0
+    last_ocr_at: datetime | None = None
+    unit_ids: list[int] = []
+    assigned: bool = False
+    preview_url: str = ""
+    created_at: datetime | None = None
+
+    class Config:
+        from_attributes = True
+
+
+class PageListResponse(BaseModel):
+    """Paginierte Liste aller Seiten (Admin Page Viewer)."""
+
+    total: int
+    limit: int
+    offset: int
+    pages: list[PageListEntry]
+
+
+class PageViewerRegion(BaseModel):
+    """Eine Box im Admin Page Viewer (normalisiert auf 0..1)."""
+
+    id: str
+    source: str  # bbox_data | bbox | entity
+    index: int | None = None  # bbox_index für die Review-API
+    kind: str  # text | ignore | note | story | entity
+    bbox: list[float]  # [x1, y1, x2, y2], y von oben
+    text: str | None = None
+    status: str | None = None  # review_status (nur bbox_data)
+    box_type: str | None = None
+    note_author: str | None = None
+    note_text: str | None = None
+    persistent: bool = False
+    label: str | None = None
+    author: str | None = None
+    story_slug: str | None = None
+    story_title: str | None = None
+    person_slug: str | None = None
+
+    class Config:
+        from_attributes = True
+
+
+class PageViewerResponse(BaseModel):
+    """Seitenbild + alle Boxen inkl. Review-Status (Admin Page Viewer)."""
+
+    page_id: int
+    document_id: int
+    document_title: str = ""
+    page_number: int | None = None
+    image_url: str
+    image_width: int = 0
+    image_height: int = 0
+    deskew_angle: float | None = None
+    source: str | None = None  # OCR-Quelle
+    ocr_count: int = 0
+    total_boxes: int = 0  # Boxen in bbox_data
+    rendered: int = 0  # tatsächlich dargestellte Regionen
+    dropped: int = 0  # verworfene Geometrien (Halluzinationen)
+    truncated: bool = False
+    kind_counts: dict[str, int] = {}
+    status_counts: dict[str, int] = {}
+    regions: list[PageViewerRegion]
+
+
 class PageInspectResponse(BaseModel):
     """Schema für Page Inspect View mit Bounding Boxes"""
 
