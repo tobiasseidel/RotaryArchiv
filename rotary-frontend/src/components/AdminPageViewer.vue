@@ -6,6 +6,8 @@ import { useScanZoom } from '@/composables/useScanZoom'
 
 const props = defineProps({
   pageId: { type: [Number, String], default: null },
+  /** Region-ID, die nach dem Laden fokussiert werden soll (?bbox=) */
+  focusRegion: { type: String, default: null },
   /** Darf reviewt werden (admin/editor)? */
   canReview: { type: Boolean, default: false },
   hasPrev: { type: Boolean, default: false },
@@ -17,7 +19,7 @@ const emit = defineEmits(['prev', 'next', 'reviewed'])
 
 const {
   scanEl, stageEl, scale, transformStyle,
-  resetView, zoomIn, zoomOut, onWheel, onMouseDown, onClick
+  resetView, zoomIn, zoomOut, onWheel, onMouseDown, onClick, focusRegion
 } = useScanZoom()
 
 // ─── Status-Gruppen: rohe review_status -> filterbare Gruppe ────────────────
@@ -107,6 +109,30 @@ const actionError = ref(null)
 
 // ─── Daten laden ────────────────────────────────────────────────────────────
 
+/**
+ * Region aus ?bbox= fokussieren.
+ *
+ * Notiz-/Story-/Entity-Boxen haben in public und admin dieselbe ID
+ * (n…, s…, e…). Textboxen unterscheiden sich: public t<ocr-id>:<index>,
+ * admin b<index> – über den Index auflösen.
+ */
+function applyFocus() {
+  const wanted = props.focusRegion
+  if (!wanted || !data.value) return
+  let found = regions.value.find(r => r.id === wanted)
+  if (!found) {
+    const match = /^t\d+:(\d+)$/.exec(wanted)
+    if (match) found = regions.value.find(r => r.id === `b${match[1]}`)
+  }
+  if (!found) return
+  if (layers[found.kind] === false) layers[found.kind] = true
+  if (statusFilter.value !== 'all' && found.state && found.state !== statusFilter.value) {
+    statusFilter.value = 'all'
+  }
+  selected.value = found
+  nextTick(() => focusRegion(found.bbox, 1.75))
+}
+
 async function load() {
   if (!props.pageId) {
     data.value = null
@@ -128,6 +154,7 @@ async function load() {
     // deshalb den bereits geladenen Zustand direkt übernehmen.
     await nextTick()
     if (imgEl.value?.complete && imgEl.value.naturalWidth > 0) imageLoaded.value = true
+    applyFocus()
   } catch (e) {
     data.value = null
     loadError.value = e.message || 'Seite konnte nicht geladen werden'
@@ -144,6 +171,15 @@ watch(
     // Neue Seite -> anderes Bild, bis dessen load-Event die Boxen freigibt.
     imageLoaded.value = false
     load()
+  }
+)
+
+// Box-Fokus kann sich ändern, ohne dass die Seite wechselt (Treffer-Navigation).
+watch(
+  () => props.focusRegion,
+  (value, previous) => {
+    if (value && value !== previous) applyFocus()
+    else if (!value && previous) clearSelection()
   }
 )
 

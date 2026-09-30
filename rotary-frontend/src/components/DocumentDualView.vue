@@ -1,5 +1,6 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
+import { useRoute } from 'vue-router'
 import EpochBadge from './EpochBadge.vue'
 import PageRegionsOverlay from './PageRegionsOverlay.vue'
 import LayerToggles from './LayerToggles.vue'
@@ -7,6 +8,8 @@ import RegionInfoBar from './RegionInfoBar.vue'
 import ScanReader from './ScanReader.vue'
 import { useApi } from '@/composables/useApi'
 import { useScanZoom } from '@/composables/useScanZoom'
+import { viewerLocation } from '@/composables/useViewerContext'
+import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps({
   document: { type: Object, required: true },
@@ -214,6 +217,28 @@ const formattedDate = computed(() => {
   const d = new Date(props.document.date)
   return d.toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })
 })
+
+// ─── Sprung in den Admin-Viewer ────────────────────────────────────────────
+
+const route = useRoute()
+const authStore = useAuthStore()
+
+/**
+ * Kontext für den Admin-Viewer: die Unit liefert die Seitenliste,
+ * die aktuelle Seite und die ausgewählte Box den Fokus,
+ * die aktuelle URL den Rückweg.
+ */
+const adminViewerLink = computed(() => {
+  const page = pages.value[currentPageIdx.value] || {}
+  return viewerLocation({
+    ctx: 'unit',
+    unit: props.document.id,
+    page: page.id,
+    pageno: page.page_number,
+    bbox: selected.value?.id || undefined,
+    back: route.fullPath
+  })
+})
 </script>
 
 <template>
@@ -277,6 +302,15 @@ const formattedDate = computed(() => {
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
               <span class="toolbar-btn-text">Vollbild</span>
             </button>
+
+            <RouterLink
+              v-if="authStore.isAuthenticated"
+              :to="adminViewerLink"
+              class="toolbar-btn toolbar-btn-wide"
+              title="Diese Seite im Admin-Viewer öffnen"
+            >
+              <span class="toolbar-btn-text">Admin-Viewer</span>
+            </RouterLink>
           </div>
 
           <RegionInfoBar
@@ -514,6 +548,10 @@ const formattedDate = computed(() => {
   width: auto;
   padding: 0 var(--space-s);
   gap: 6px;
+}
+
+a.toolbar-btn {
+  text-decoration: none;
 }
 
 .toolbar-btn-text {

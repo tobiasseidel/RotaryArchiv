@@ -1,8 +1,10 @@
 <script setup>
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSearch } from '@/composables/useSearch'
 import { useEpochStore } from '@/stores/epoch'
+import { useAuthStore } from '@/stores/auth'
+import { viewerLocation } from '@/composables/useViewerContext'
 import SearchBar from '@/components/SearchBar.vue'
 import EntityCard from '@/components/EntityCard.vue'
 
@@ -10,6 +12,7 @@ const route = useRoute()
 const router = useRouter()
 const { search, loading, error } = useSearch()
 const epochStore = useEpochStore()
+const authStore = useAuthStore()
 
 const query = ref('')
 const results = ref([])
@@ -51,6 +54,13 @@ watch(results, (r) => {
   documents.value = r.filter(item => item.type === 'document')
   persons.value = r.filter(item => item.type === 'person')
 }, { immediate: true })
+
+// ─── Sprung in den Admin-Viewer (Volltext-Treffer pro Seite) ────────────────
+
+const searchQuery = computed(() => String(route.query.q || '').trim())
+const viewerLink = computed(() =>
+  viewerLocation({ ctx: 'search', q: searchQuery.value, back: route.fullPath })
+)
 </script>
 
 <template>
@@ -59,6 +69,14 @@ watch(results, (r) => {
       <div class="search-header">
         <h1 class="search-title">Suche</h1>
         <SearchBar />
+        <p
+          v-if="authStore.isAuthenticated && searchQuery"
+          class="search-viewer-row"
+        >
+          <RouterLink :to="viewerLink" class="search-viewer-link">
+            Volltext-Treffer im Admin-Viewer ansehen &rarr;
+          </RouterLink>
+        </p>
       </div>
 
       <div v-if="loading" class="search-loading">
@@ -128,6 +146,24 @@ watch(results, (r) => {
 
 .search-header {
   margin-bottom: var(--space-xl);
+}
+
+.search-viewer-row {
+  margin: var(--space-m) 0 0;
+  text-align: right;
+}
+
+.search-viewer-link {
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  text-decoration: none;
+}
+
+.search-viewer-link:hover {
+  color: var(--color-epoch-primary);
+  text-decoration: underline;
 }
 
 .search-title {

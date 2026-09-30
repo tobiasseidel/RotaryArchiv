@@ -3,9 +3,12 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { marked } from 'marked'
 import { useApi } from '@/composables/useApi'
+import { viewerLocation } from '@/composables/useViewerContext'
+import { useAuthStore } from '@/stores/auth'
 import EpochBadge from '@/components/EpochBadge.vue'
 
 const route = useRoute()
+const authStore = useAuthStore()
 const { getStory } = useApi()
 
 const story = ref(null)
@@ -34,6 +37,31 @@ const formattedDate = computed(() => {
     day: 'numeric', month: 'long', year: 'numeric'
   })
 })
+
+/**
+ * Quellenbeleg im Admin-Viewer prüfen: Story-Kontext, also die Liste aller
+ * Belegseiten dieser Story (nicht nur die eine Unit), Seitenzahl als Hinweis,
+ * Story-Seite als Rückweg.
+ */
+function sourceViewerLocation(source) {
+  return viewerLocation({
+    ctx: 'story',
+    story: story.value.id,
+    story_slug: story.value.slug,
+    pageno: source.page_number,
+    back: route.fullPath
+  })
+}
+
+/** Alle Belegseiten der Story als Liste im Viewer. */
+function storyViewerLocation() {
+  return viewerLocation({
+    ctx: 'story',
+    story: story.value.id,
+    story_slug: story.value.slug,
+    back: route.fullPath
+  })
+}
 
 onMounted(async () => {
   try {
@@ -74,7 +102,14 @@ onMounted(async () => {
         <div class="story-body" v-html="renderedBody"></div>
 
         <footer v-if="story.sources?.length" class="story-sources">
-          <h2 class="sources-title">Quellen</h2>
+          <div class="sources-head">
+            <h2 class="sources-title">Quellen</h2>
+            <RouterLink
+              v-if="authStore.isAuthenticated"
+              :to="storyViewerLocation()"
+              class="sources-viewer-link"
+            >Alle Belegseiten im Admin-Viewer ansehen &rarr;</RouterLink>
+          </div>
           <ol class="sources-list">
             <li v-for="(source, idx) in story.sources" :key="source.id" :id="'source-' + source.id" class="source-item">
               <span class="source-number">{{ idx + 1 }}.</span>
@@ -91,6 +126,11 @@ onMounted(async () => {
                     class="source-doc-link" target="_blank">
                     &#128279; Zum Dokument
                   </a>
+                  <RouterLink
+                    v-if="authStore.isAuthenticated"
+                    :to="sourceViewerLocation(source)"
+                    class="source-viewer-link"
+                  >Im Admin-Viewer ansehen &rarr;</RouterLink>
                 </div>
               </div>
             </li>
@@ -258,11 +298,34 @@ onMounted(async () => {
   border-top: 2px solid var(--color-border);
 }
 
+.sources-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-m);
+  margin-bottom: var(--space-l);
+}
+
 .sources-title {
   font-family: var(--font-serif);
   font-size: 1.5rem;
-  margin-bottom: var(--space-l);
   color: var(--color-text-primary);
+  margin-bottom: 0;
+}
+
+.sources-viewer-link {
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.sources-viewer-link:hover {
+  color: var(--color-epoch-primary);
+  text-decoration: underline;
 }
 
 .sources-list {
@@ -327,6 +390,20 @@ onMounted(async () => {
 }
 
 .source-doc-link:hover {
+  text-decoration: underline;
+}
+
+.source-viewer-link {
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.source-viewer-link:hover {
+  color: var(--color-epoch-primary);
   text-decoration: underline;
 }
 </style>

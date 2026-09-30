@@ -1,7 +1,10 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { useRoute } from 'vue-router'
 import { useApi } from '@/composables/useApi'
 import { useScanZoom } from '@/composables/useScanZoom'
+import { viewerLocation } from '@/composables/useViewerContext'
+import { useAuthStore } from '@/stores/auth'
 import PageRegionsOverlay from './PageRegionsOverlay.vue'
 import LayerToggles from './LayerToggles.vue'
 import RegionInfoBar from './RegionInfoBar.vue'
@@ -47,6 +50,22 @@ const activeRegion = computed(() => hovered.value || selected.value)
 const pagesLabel = computed(
   () => `Seite ${currentPageIdx.value + 1} / ${pages.value.length}`
 )
+
+const route = useRoute()
+const authStore = useAuthStore()
+
+/** Sprung in den Admin-Viewer mit Unit-Kontext, Seiten- und Box-Fokus. */
+const adminViewerLink = computed(() => {
+  const page = currentPage.value || {}
+  return viewerLocation({
+    ctx: 'unit',
+    unit: props.document.id,
+    page: page.id,
+    pageno: page.page_number,
+    bbox: selected.value?.id || undefined,
+    back: route.fullPath
+  })
+})
 
 async function loadRegions() {
   const page = currentPage.value
@@ -171,6 +190,12 @@ onUnmounted(() => {
             :disabled="currentPageIdx >= pages.length - 1"
             @click="gotoPage(currentPageIdx + 1)"
           >&rarr;</button>
+          <RouterLink
+            v-if="authStore.isAuthenticated && currentPage.id"
+            :to="adminViewerLink"
+            class="reader-btn"
+            title="Diese Seite im Admin-Viewer öffnen"
+          >Admin-Viewer</RouterLink>
           <button type="button" class="reader-btn reader-close" @click="emit('close')">
             Schließen <kbd>Esc</kbd>
           </button>
@@ -288,6 +313,10 @@ onUnmounted(() => {
 
 .reader-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.18);
+}
+
+a.reader-btn {
+  text-decoration: none;
 }
 
 .reader-btn:disabled {

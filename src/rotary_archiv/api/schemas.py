@@ -418,6 +418,36 @@ class PageListResponse(BaseModel):
     pages: list[PageListEntry]
 
 
+class PageSearchHit(BaseModel):
+    """Ein Volltext-Treffer auf einer Seite (Suchkontext des Viewers).
+
+    region_id ist die Admin-Region-ID (b<idx>), damit der Viewer die
+    Fundstelle auswählen und draufzoomen kann; None, wenn der Treffer
+    nur im Volltext steht (z.B. Phrase über Boxgrenzen).
+    """
+
+    page_id: int
+    region_id: str | None = None
+    snippet: str = ""
+
+
+class PageSearchPage(PageListEntry):
+    """Seiteneintrag des Suchkontexts mit Trefferanzahl."""
+
+    hit_count: int = 0
+
+
+class PageSearchResponse(BaseModel):
+    """Volltext-Treffer pro Seite für ctx=search im Admin Page Viewer."""
+
+    q: str
+    total_pages: int  # Seiten mit Treffer gesamt
+    total_hits: int  # Treffer im gelieferten Ausschnitt
+    truncated: bool = False  # total_pages > gelieferte Seiten
+    pages: list[PageSearchPage]
+    hits: list[PageSearchHit]
+
+
 class PageViewerRegion(BaseModel):
     """Eine Box im Admin Page Viewer (normalisiert auf 0..1)."""
 

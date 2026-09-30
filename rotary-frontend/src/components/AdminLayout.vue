@@ -1,6 +1,8 @@
 <script setup>
+import { computed, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRouter, useRoute } from 'vue-router'
+import { viewerLocation } from '@/composables/useViewerContext'
 
 const authStore = useAuthStore()
 const router = useRouter()
@@ -9,6 +11,38 @@ const route = useRoute()
 async function handleLogout() {
   await authStore.logout()
   router.push('/login')
+}
+
+// ─── Volltextsuche -> Admin-Viewer mit Trefferliste (ctx=search) ────────────
+
+const searchText = ref('')
+const canSearch = computed(() => searchText.value.trim().length >= 2)
+
+// Query spiegeln, damit der eingetippte Begriff dem Kontext entspricht.
+watch(
+  () => [route.query.ctx, route.query.q].join('|'),
+  () => {
+    if (route.query.ctx === 'search') {
+      searchText.value = String(route.query.q || '')
+    }
+  },
+  { immediate: true }
+)
+
+function submitSearch() {
+  const term = searchText.value.trim()
+  if (term.length < 2) return // das Backend akzeptiert ab 2 Zeichen
+
+  const params = { ctx: 'search', q: term }
+  if (route.path === '/admin/seiten') {
+    // Schon im Viewer: Treffer neu aufsetzen, Rückweg aus dem Kontext behalten.
+    params.back = route.query.back || '/admin/seiten'
+    router.replace(viewerLocation(params))
+  } else {
+    // Sprung aus einer Admin-Seite: dahin führt der Zurück-Link zurück.
+    params.back = route.fullPath
+    router.push(viewerLocation(params))
+  }
 }
 
 const navGroups = [
@@ -69,6 +103,25 @@ const navGroups = [
         <RouterLink to="/" class="logo">RotaryArchiv</RouterLink>
         <span class="admin-badge">Admin</span>
       </div>
+
+      <form class="sidebar-search" @submit.prevent="submitSearch" role="search">
+        <input
+          v-model="searchText"
+          type="search"
+          class="sidebar-search-input"
+          placeholder="Volltextsuche …"
+          aria-label="Volltextsuche im Admin-Viewer"
+          title="OCR-Volltext durchsuchen – öffnet die Trefferliste im Admin-Viewer (mind. 2 Zeichen)"
+        />
+        <button
+          type="submit"
+          class="sidebar-search-btn"
+          :disabled="!canSearch"
+          title="Trefferliste im Admin-Viewer öffnen"
+          aria-label="Suche im Admin-Viewer anzeigen"
+        >⌕</button>
+      </form>
+      <p class="sidebar-search-hint">OCR-Volltext → Trefferliste im Viewer</p>
 
       <nav class="sidebar-nav">
         <div v-for="group in navGroups" :key="group.label" class="nav-group">
@@ -163,6 +216,66 @@ const navGroups = [
   flex: 1;
   overflow-y: auto;
   padding: var(--space-m) 0;
+}
+
+/* ─── Volltextsuche in der Sidebar ──────────────────────────────────────── */
+
+.sidebar-search {
+  display: flex;
+  gap: var(--space-xs);
+  padding: var(--space-m) var(--space-l) 0;
+}
+
+.sidebar-search-input {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-s) var(--space-m);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  color: var(--color-text-primary);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  transition: border-color var(--transition-fast);
+}
+
+.sidebar-search-input::placeholder {
+  color: var(--color-stub);
+}
+
+.sidebar-search-input:focus {
+  outline: none;
+  border-color: var(--color-epoch-primary);
+}
+
+.sidebar-search-btn {
+  flex-shrink: 0;
+  padding: 0 var(--space-m);
+  font-size: 0.9375rem;
+  line-height: 1;
+  color: #fff;
+  background: var(--color-epoch-primary);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: opacity var(--transition-fast);
+}
+
+.sidebar-search-btn:hover:not(:disabled) {
+  opacity: 0.85;
+}
+
+.sidebar-search-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.sidebar-search-hint {
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+  color: var(--color-stub);
+  padding: var(--space-xs) var(--space-l) 0;
+  margin: 0;
 }
 
 .nav-group {

@@ -28,6 +28,9 @@ from src.rotary_archiv.api.schemas import (
     PageInspectResponse,
     PageListEntry,
     PageListResponse,
+    PageSearchHit,
+    PageSearchPage,
+    PageSearchResponse,
     PageViewerResponse,
 )
 from src.rotary_archiv.config import settings
@@ -40,10 +43,12 @@ from src.rotary_archiv.core.models import (
     OCRJob,
     OCRJobStatus,
     OCRResult,
+    Story,
 )
 from src.rotary_archiv.core.permissions import Permissions
 from src.rotary_archiv.services.page_regions_service import (
     PageViewerNotFoundError,
+    _load_bbox_data,
 )
 from src.rotary_archiv.services.page_regions_service import (
     get_page_viewer as build_page_viewer_data,
@@ -621,11 +626,235 @@ def _page_units_map(db: Session) -> dict[int, list[int]]:
     return mapping
 
 
+def _story_page_ids(db: Session, story_id: int) -> list[int]:
+    """Admin-Seiten der Quellenbelege einer Story (Kontext `ctx=story`).
+
+    Story -> verknüpfte BBox-Notes -> OCRResult -> DocumentPage, wie in
+    `/api/v1/stories/{slug}` aufgelöst. Notizen ohne Text sind keine Belege.
+    """
+    story = db.query(Story).filter(Story.id == story_id).first()
+    if not story:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Story nicht gefunden"
+        )
+
+    notes = [bbox for bbox in story.notes or [] if bbox.note_text]
+    if not notes:
+        return []
+
+    page_ids: set[int] = set()
+
+    # Pfad 1: Notizbox mit direktem Seitenbezug (BBox.page_id).
+    page_ids.update(int(bbox.page_id) for bbox in notes if bbox.page_id is not None)
+
+    # Pfad 2: ueber das OCR-Ergebnis der Box (Story-Belege in bbox_data).
+    note_ids = [bbox.ocr_result_id for bbox in notes if bbox.ocr_result_id]
+    if note_ids:
+        ocr_pages = (
+            db.query(OCRResult.document_page_id)
+            .filter(OCRResult.id.in_(note_ids))
+            .all()
+        )
+        page_ids.update(int(pid) for (pid,) in ocr_pages if pid)
+
+    return sorted(page_ids)
+
+
+# ─── Volltext-Treffer für den Suchkontext (ctx=search) ──────────────────────
+
+_SEARCH_MAX_PAGES = 500
+
+
+def _snippet_around(text: str, term: str, window: int = 70) -> str:
+    """Ausschnitt um die erste Nennung von `term`, Zeilenumbrüche geglättet."""
+    flat = " ".join(text.split())
+    idx = flat.lower().find(term.lower())
+    if idx < 0:
+        return flat[: window * 2]
+    start = max(0, idx - window)
+    end = min(len(flat), idx + len(term) + window)
+    snippet = flat[start:end]
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(flat):
+        snippet += "…"
+    return snippet
+
+
+def _page_search_hits(
+    page: DocumentPage,
+    term: str,
+    ocr_with_bbox: OCRResult | None,
+    ocr_texts: list[str],
+) -> list[dict]:
+    """Treffer einer Seite.
+
+    Zuerst in den Boxen der bbox_data (Region-ID `b<idx>` - dieselbe
+    Nummerierung, die der Viewer nachher zeigt), sonst im Volltext der
+    Seite ohne Boxbezug (Region-ID None).
+    """
+    term_l = term.lower()
+    hits: list[dict] = []
+
+    for idx, item in enumerate(_load_bbox_data(ocr_with_bbox)):
+        if (item.get("box_type") or "ocr") == "note":
+            continue  # Notizen sind Annotationen, keine Volltext-Treffer
+        text = (item.get("text") or "").strip()
+        if not text or term_l not in text.lower():
+            continue
+        hits.append(
+            {
+                "page_id": page.id,
+                "region_id": f"b{idx}",
+                "snippet": _snippet_around(text, term),
+            }
+        )
+    if hits:
+        return hits
+
+    for text in [*ocr_texts, page.ocr_text]:
+        if text and term_l in text.lower():
+            hits.append(
+                {
+                    "page_id": page.id,
+                    "region_id": None,
+                    "snippet": _snippet_around(text, term),
+                }
+            )
+            break
+    return hits
+
+
+@router.get("/search", response_model=PageSearchResponse)
+def search_pages_for_viewer(
+    q: str = Query(
+        ..., min_length=2, max_length=200, description="Volltextsuchbegriff (OCR)"
+    ),
+    limit: int = Query(
+        300, ge=1, le=_SEARCH_MAX_PAGES, description="Max. Seiten im Suchkontext"
+    ),
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
+) -> PageSearchResponse:
+    """Volltext-Treffer pro Seite für den Suchkontext des Admin Viewers.
+
+    Anders als /api/pages (dort wird `q` nur gegen Titel/Dateiname geprüft)
+    wird hier das OCR pro Seite durchsucht. Liefert die Seiten mit Treffer
+    in Dokumentreihenfolge, je Seite die Trefferanzahl und eine flache
+    Trefferliste mit Admin-Region-ID für den Box-Fokus.
+    """
+    term = q.strip()
+    pattern = f"%{term}%"
+
+    ocr_match = (
+        db.query(OCRResult.id)
+        .filter(
+            OCRResult.document_page_id == DocumentPage.id,
+            OCRResult.text.ilike(pattern),
+        )
+        .exists()
+    )
+    base = (
+        db.query(DocumentPage, Document)
+        .join(Document, DocumentPage.document_id == Document.id)
+        .filter(or_(DocumentPage.ocr_text.ilike(pattern), ocr_match))
+    )
+
+    total_pages = base.count()
+    rows = base.order_by(*_PAGE_SORTS["document"]).limit(limit).all()
+    page_ids = [page.id for page, _ in rows]
+
+    # OCR-Metadaten in Bulk (wie in list_all_pages).
+    ocr_counts: dict[int, int] = {}
+    last_ocr: dict[int, "datetime"] = {}
+    bbox_ids: set[int] = set()
+    ocr_texts: dict[int, list[str]] = {}
+    if page_ids:
+        for pid, cnt, last in (
+            db.query(
+                OCRResult.document_page_id,
+                func.count(OCRResult.id),
+                func.max(OCRResult.created_at),
+            )
+            .filter(OCRResult.document_page_id.in_(page_ids))
+            .group_by(OCRResult.document_page_id)
+            .all()
+        ):
+            ocr_counts[pid] = cnt
+            last_ocr[pid] = last
+        bbox_ids = {
+            row[0]
+            for row in db.query(OCRResult.document_page_id)
+            .filter(
+                OCRResult.document_page_id.in_(page_ids),
+                OCRResult.bbox_data.isnot(None),
+            )
+            .distinct()
+            .all()
+        }
+        for pid, text in (
+            db.query(OCRResult.document_page_id, OCRResult.text)
+            .filter(OCRResult.document_page_id.in_(page_ids))
+            .all()
+        ):
+            ocr_texts.setdefault(pid, []).append(text)
+
+    units_by_page = _page_units_map(db)
+
+    hits: list[PageSearchHit] = []
+    entries: list[PageSearchPage] = []
+    for page, document in rows:
+        page_hits = _page_search_hits(
+            page,
+            term,
+            get_best_ocr_result_with_bbox_for_page(db, page.id),
+            ocr_texts.get(page.id, []),
+        )
+        hits.extend(PageSearchHit(**hit) for hit in page_hits)
+
+        unit_ids = units_by_page.get(page.id, [])
+        entries.append(
+            PageSearchPage(
+                id=page.id,
+                document_id=document.id,
+                document_title=document.title or document.filename,
+                document_filename=document.filename,
+                page_number=page.page_number,
+                file_type=page.file_type,
+                is_extracted=bool(page.is_extracted),
+                has_ocr=ocr_counts.get(page.id, 0) > 0,
+                has_bbox=page.id in bbox_ids,
+                ocr_count=ocr_counts.get(page.id, 0),
+                last_ocr_at=last_ocr.get(page.id),
+                unit_ids=unit_ids,
+                assigned=bool(unit_ids),
+                preview_url=f"/api/pages/{page.id}/preview",
+                created_at=page.created_at,
+                hit_count=len(page_hits),
+            )
+        )
+
+    return PageSearchResponse(
+        q=term,
+        total_pages=total_pages,
+        total_hits=len(hits),
+        truncated=total_pages > len(rows),
+        pages=entries,
+        hits=hits,
+    )
+
+
 @router.get("", response_model=PageListResponse)
 def list_all_pages(
     limit: int = Query(60, ge=1, le=200),
     offset: int = Query(0, ge=0),
     document_id: int | None = Query(None, description="Nur Seiten eines Dokuments"),
+    unit_id: int | None = Query(
+        None, description="Nur Seiten einer DocumentUnit (page_ids der Unit)"
+    ),
+    story_id: int | None = Query(
+        None, description="Nur Seiten mit Quellenbelegen einer Story (ctx=story)"
+    ),
     q: str | None = Query(None, description="Suche in Titel/Dateiname oder Seiten-ID"),
     has_bbox: bool | None = Query(
         None, description="Nur Seiten mit (true) bzw. ohne (false) BBox-Daten"
@@ -651,6 +880,18 @@ def list_all_pages(
 
     if document_id is not None:
         query = query.filter(DocumentPage.document_id == document_id)
+
+    if unit_id is not None:
+        unit = db.query(DocumentUnit).filter(DocumentUnit.id == unit_id).first()
+        if not unit:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Unit nicht gefunden"
+            )
+        query = query.filter(DocumentPage.id.in_(unit.page_ids or []))
+
+    if story_id is not None:
+        # 404 bei unbekannter Story analog zu unit_id.
+        query = query.filter(DocumentPage.id.in_(_story_page_ids(db, story_id)))
 
     if q and q.strip():
         term = f"%{q.strip()}%"

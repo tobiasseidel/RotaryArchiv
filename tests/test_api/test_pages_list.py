@@ -25,6 +25,7 @@ from src.rotary_archiv.core.models import (
     ErschliessungsBox,
     OCRResult,
     OCRSource,
+    Story,
 )
 from src.rotary_archiv.main import app
 
@@ -186,7 +187,8 @@ def _seed(db) -> dict:
     )
 
     # Unit aus den ersten zwei Seiten (Seite 3 bleibt unzugeordnet)
-    db.add(DocumentUnit(document_id=doc1.id, page_ids=[pages[0].id, pages[1].id]))
+    unit = DocumentUnit(document_id=doc1.id, page_ids=[pages[0].id, pages[1].id])
+    db.add(unit)
     db.commit()
 
     return {
@@ -194,6 +196,7 @@ def _seed(db) -> dict:
         "doc2": doc2,
         "pages": pages,
         "page4": page4,
+        "unit": unit,
     }
 
 
@@ -307,6 +310,36 @@ class TestPageList:
         assert data["total"] == 0
         assert data["pages"] == []
 
+    def test_unit_filter_returns_only_unit_pages(self, _db):
+        """ctx=unit: nur die page_ids der Unit, in Dokumentreihenfolge."""
+        seeded = _seed(_db)
+
+        data = client.get(
+            "/api/pages",
+            params={"unit_id": seeded["unit"].id, "sort": "document"},
+        ).json()
+
+        assert data["total"] == 2
+        assert [entry["page_number"] for entry in data["pages"]] == [1, 2]
+        assert all(seeded["unit"].id in entry["unit_ids"] for entry in data["pages"])
+
+    def test_unit_filter_composes_with_document_filter(self, _db):
+        seeded = _seed(_db)
+
+        data = client.get(
+            "/api/pages",
+            params={
+                "unit_id": seeded["unit"].id,
+                "document_id": seeded["doc2"].id,
+            },
+        ).json()
+        assert data["total"] == 0
+
+    def test_unknown_unit_returns_404(self, _db):
+        _seed(_db)
+        response = client.get("/api/pages", params={"unit_id": 99999})
+        assert response.status_code == 404
+
 
 @pytest.mark.api
 @pytest.mark.unit
@@ -402,3 +435,183 @@ class TestPageViewer:
         _seed(_db)
         response = client.get("/api/pages/99999/viewer")
         assert response.status_code == 404
+
+
+@pytest.mark.api
+@pytest.mark.unit
+class TestPageSearch:
+    """GET /api/pages/search - Volltext-Treffer für den Suchkontext (ctx=search)."""
+
+    def test_requires_login(self, _db):
+        """Ohne Session gibt es 401 (Auth-Dependency greift)."""
+        app.dependency_overrides.pop(require_page_view, None)
+        try:
+            response = client.get("/api/pages/search", params={"q": "sitzung"})
+        finally:
+            app.dependency_overrides[require_page_view] = lambda: None
+        assert response.status_code == 401
+
+    def test_short_query_is_rejected(self, _db):
+        _seed(_db)
+        response = client.get("/api/pages/search", params={"q": "a"})
+        assert response.status_code == 422
+
+    def test_box_hit_carries_admin_region_id(self, _db):
+        """Treffer in einer bbox_data-Box liefert die Admin-Region-ID b<idx>."""
+        seeded = _seed(_db)
+
+        response = client.get("/api/pages/search", params={"q": "Sitzungsbeginn"})
+        assert response.status_code == 200
+        data = response.json()
+
+        assert data["q"] == "Sitzungsbeginn"
+        assert data["total_pages"] == 1
+        assert data["truncated"] is False
+
+        entry = data["pages"][0]
+        assert entry["id"] == seeded["pages"][0].id
+        assert entry["hit_count"] == 1
+        assert entry["document_title"] == "Protokoll 1932"
+        assert entry["unit_ids"] == [seeded["unit"].id]
+        assert entry["preview_url"] == f"/api/pages/{seeded['pages'][0].id}/preview"
+
+        hit = data["hits"][0]
+        assert hit["page_id"] == seeded["pages"][0].id
+        assert hit["region_id"] == "b0"
+        assert "Sitzungsbeginn" in hit["snippet"]
+
+    def test_ocr_text_hit_without_box(self, _db):
+        """Seite ohne Boxen: Treffer über den Volltext, ohne Region-ID."""
+        seeded = _seed(_db)
+
+        response = client.get("/api/pages/search", params={"q": "keine Boxen"})
+        assert response.status_code == 200
+        data = response.json()
+
+        assert data["total_pages"] == 1
+        assert data["pages"][0]["id"] == seeded["page4"].id
+        assert data["pages"][0]["hit_count"] == 1
+
+        hit = data["hits"][0]
+        assert hit["page_id"] == seeded["page4"].id
+        assert hit["region_id"] is None
+        assert "keine Boxen" in hit["snippet"]
+
+    def test_notes_are_not_searched(self, _db):
+        """Notizen sind Annotationen und tauchen nicht als Volltext-Treffer auf."""
+        _seed(_db)
+
+        response = client.get("/api/pages/search", params={"q": "Randnotiz"})
+        assert response.status_code == 200
+        data = response.json()
+
+        assert data["total_pages"] == 0
+        assert data["pages"] == []
+        assert data["hits"] == []
+
+    def test_unknown_term_returns_empty(self, _db):
+        _seed(_db)
+        response = client.get("/api/pages/search", params={"q": "gibtsnicht99"})
+        assert response.status_code == 200
+        assert response.json()["total_hits"] == 0
+
+    def test_hits_sorted_by_document_order(self, _db):
+        """Seiten in Dokumentreihenfolge (filename, Seitenzahl)."""
+        _seed(_db)
+
+        # "ei" trifft Seite 2 (protokoll_1932.pdf) und die Seite aus einladung.pdf
+        data = client.get("/api/pages/search", params={"q": "ei"}).json()
+
+        assert data["pages"], "Fixture enthält mindestens einen Treffer"
+        keys = [
+            (entry["document_filename"], entry["page_number"])
+            for entry in data["pages"]
+        ]
+        assert keys == sorted(keys)
+
+
+def _seed_story(db, seeded):
+    """Story mit Quellenbeleg auf Seite 1 und einer Notiz ohne OCR-Bezug."""
+    ocr = (
+        db.query(OCRResult)
+        .filter(OCRResult.document_page_id == seeded["pages"][0].id)
+        .first()
+    )
+    story = Story(slug="konferenz", title="Konferenz der Vereinten Nationen")
+    db.add(story)
+    db.flush()
+
+    # Quellenbeleg auf Seite 1 (los ueber das OCR-Ergebnis der Seite)
+    db.add(
+        BBox(
+            ocr_result_id=ocr.id,
+            story_id=story.id,
+            box_type="note",
+            note_text="Sitzungsbeginn laut Protokoll",
+        )
+    )
+    # Notiz ohne OCR-Bezug: keine Seite, wird ignoriert
+    db.add(
+        BBox(
+            ocr_result_id=None,
+            story_id=story.id,
+            box_type="note",
+            note_text="lose Notiz ohne Beleg",
+        )
+    )
+    # Notiz mit direktem Seitenbezug (BBox.page_id) statt ueber ein OCR-Ergebnis
+    db.add(
+        BBox(
+            ocr_result_id=None,
+            page_id=seeded["pages"][1].id,
+            story_id=story.id,
+            box_type="note",
+            note_text="Beleg auf Seite 2",
+        )
+    )
+    db.commit()
+    return story
+
+
+@pytest.mark.api
+@pytest.mark.unit
+class TestPageStoryFilter:
+    """GET /api/pages?story_id= - Seiten mit Quellenbelegen (ctx=story)."""
+
+    def test_returns_only_source_pages(self, _db):
+        seeded = _seed(_db)
+        story = _seed_story(_db, seeded)
+
+        # Der Viewer sendet fuer Kontextlisten immer sort=document.
+        response = client.get(
+            "/api/pages", params={"story_id": story.id, "sort": "document"}
+        )
+        assert response.status_code == 200
+        data = response.json()
+
+        # Seite 1 ueber den OCR-Beleg, Seite 2 ueber BBox.page_id; Seite 3
+        # und die Seite des Dokuments 2 sind keine Belegseiten.
+        assert data["total"] == 2
+        assert [p["id"] for p in data["pages"]] == [
+            seeded["pages"][0].id,
+            seeded["pages"][1].id,
+        ]
+        entry = data["pages"][0]
+        assert entry["unit_ids"] == [seeded["unit"].id]
+
+    def test_unknown_story_is_404(self, _db):
+        _seed(_db)
+        response = client.get("/api/pages", params={"story_id": 99999})
+        assert response.status_code == 404
+
+    def test_story_without_notes_is_empty(self, _db):
+        _seed(_db)
+        story = Story(slug="leer", title="Ohne Quellen")
+        _db.add(story)
+        _db.commit()
+
+        response = client.get("/api/pages", params={"story_id": story.id})
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 0
+        assert data["pages"] == []

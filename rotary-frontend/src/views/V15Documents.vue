@@ -2,6 +2,7 @@
 import { ref, onMounted, computed, watch } from 'vue'
 import { useAdminStore } from '@/stores/admin'
 import AdminLayout from '@/components/AdminLayout.vue'
+import { viewerLocation } from '@/composables/useViewerContext'
 
 const adminStore = useAdminStore()
 
@@ -94,6 +95,17 @@ function pageThumbnailUrl(pageId) {
   return `/api/pages/${pageId}/preview?thumbnail=true`
 }
 
+/** Filmstrip-Foto -> Admin-Viewer: Dokumentkontext + Seiten-Fokus. */
+function pageViewerLocation(page, doc) {
+  return viewerLocation({
+    page: page.id,
+    pageno: page.page_number,
+    ctx: 'document',
+    document: doc.id,
+    back: '/admin/dokumente'
+  })
+}
+
 function formatDate(dateStr) {
   if (!dateStr) return '-'
   return new Date(dateStr).toLocaleString('de-DE', {
@@ -163,10 +175,12 @@ function formatDate(dateStr) {
               Keine Seiten
             </div>
             <div v-else class="filmstrip-scroll">
-              <div
+              <RouterLink
                 v-for="page in docPages[doc.id]"
                 :key="page.id"
+                :to="pageViewerLocation(page, doc)"
                 class="filmstrip-thumb"
+                :title="`Seite ${page.page_number} im Viewer öffnen`"
               >
                 <img
                   :src="pageThumbnailUrl(page.id)"
@@ -175,7 +189,7 @@ function formatDate(dateStr) {
                   class="thumb-img"
                 />
                 <span class="thumb-label">{{ page.page_number }}</span>
-              </div>
+              </RouterLink>
             </div>
           </div>
         </div>
@@ -419,6 +433,7 @@ function formatDate(dateStr) {
   flex-direction: column;
   align-items: center;
   gap: 2px;
+  text-decoration: none;
 }
 
 .thumb-img {

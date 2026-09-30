@@ -2,6 +2,7 @@
 import { ref, onMounted, computed } from 'vue'
 import { useAdminStore } from '@/stores/admin'
 import AdminLayout from '@/components/AdminLayout.vue'
+import { viewerLocation } from '@/composables/useViewerContext'
 
 const adminStore = useAdminStore()
 const units = ref([])
@@ -49,6 +50,16 @@ const filteredUnits = computed(() => {
 
 function toggleExpand(unitId) {
   expandedUnitId.value = expandedUnitId.value === unitId ? null : unitId
+}
+
+/** Unit (oder eine einzelne Seite) im Admin-Viewer öffnen. */
+function unitViewerLocation(unit, pageId) {
+  return viewerLocation({
+    ctx: 'unit',
+    unit: unit.id,
+    page: pageId,
+    back: '/admin/units'
+  })
 }
 
 function formatDate(dateStr) {
@@ -134,7 +145,17 @@ function formatDate(dateStr) {
             </div>
             <div class="detail-pages">
               <span class="detail-label">Seiten-IDs</span>
-              <span class="detail-value">{{ unit.page_ids?.join(', ') }}</span>
+              <span class="detail-value page-links">
+                <RouterLink
+                  v-for="pid in unit.page_ids || []"
+                  :key="pid"
+                  :to="unitViewerLocation(unit, pid)"
+                  class="page-link"
+                >{{ pid }}</RouterLink>
+                <RouterLink :to="unitViewerLocation(unit)" class="unit-viewer-link">
+                  Alle Seiten im Viewer &rarr;
+                </RouterLink>
+              </span>
             </div>
           </div>
         </div>
@@ -367,5 +388,43 @@ function formatDate(dateStr) {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.page-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.page-link {
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+  text-decoration: none;
+  border-bottom: 1px dotted var(--color-border);
+}
+
+.page-link + .page-link::before {
+  content: ', ';
+  color: var(--color-stub);
+  margin-left: -6px;
+}
+
+.page-link:hover {
+  color: var(--color-epoch-primary);
+  border-bottom-color: var(--color-epoch-primary);
+}
+
+.unit-viewer-link {
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-epoch-primary);
+  text-decoration: none;
+}
+
+.unit-viewer-link:hover {
+  text-decoration: underline;
 }
 </style>
