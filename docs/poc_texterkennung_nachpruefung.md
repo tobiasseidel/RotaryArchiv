@@ -183,6 +183,7 @@ scripts/poc_textverify/
 ├── verify.py         # Prüfscore je Wort/BBox
 ├── calibrate.py      # Precision/Recall gegen gepflanzte Fehler
 ├── report.py         # Sichtprüfung: report.html mit Scan-Ausschnitten + Texten
+├── clean_text.py     # Sichtprüfung: clean_text.html, Textschicht auf dem Scan
 ├── glyphmatch.py     # Kernfrage Phase 3: bildlicher Zeichenabgleich
 ├── overlay.py        # PNG-Overlay, Kontrast-Varianten, HTML-Report
 └── metrics.py        # Auswertung gegen Ground Truth
@@ -190,10 +191,12 @@ scripts/poc_textverify/
 data/poc/textverify/
 ├── report.html           # Sichtprüfung aller markierten Boxen (report.py)
 ├── report/crops/<page>_<bbox>.png   # Ausschnitte dafür
+├── clean_text.html       # Einstieg: Textschicht je Seite (clean_text.py)
 ├── verify.json           # Rangliste der Prüfscore-Werte (run.py)
 └── <page_id>/
     ├── overlay.png           # Original + farbige Wortboxen
     ├── enhanced.png          # kontrastverstärkte Originalseite
+    ├── page.jpg              # Seite im OCR-Zustand (Untergrund für clean_text.html)
     ├── clean_text.html       # positionsgenauer, gut lesbarer Text-Layer
     ├── words.json            # Wortboxen, Scores, Kandidaten
     └── report.md             # Metriken dieser Seite
@@ -644,16 +647,70 @@ Ausgabe: pro auffälligem Wort beste Kandidatin + Score + Vergleichsbild (`…_c
 **Aufgaben**
 
 - [ ] `overlay.png`: Original + Wortboxen eingefärbt nach Score (grün/gelb/rot) +
-      Korrekturvorschläge als Label
+      Korrekturvorschläge als Label – *teilweise da:* `overlay.py` kennzeichnet
+      auffällige Boxen magenta gegen blaue Normbox und färbt Wortrahmen nach
+      Tesseract-Konfidenz; die Dreiteilung nach Score und eigene
+      Korrekturvorschläge fehlen noch
 - [ ] `enhanced.png`: CLAHE + Otsu-Binarisierung der Originalseite → Originaltext deutlich
       besser lesbar, direkt daneben
-- [ ] `clean_text.html`: statische Einzeldatei mit positionsgenauem, kontrastreichem Text
+- [x] `clean_text.html`: statische Einzeldatei mit positionsgenauem, kontrastreichem Text
       (Wort für Wort an `words.json`-Koordinaten) – **kein Produkt-Frontend**, nur zum
-      Nachschlagen im Browser
+      Nachschlagen im Browser – *erledigt als Vorschau, siehe unten*
 - [ ] optional: PDF mit echtem Textlayer via `reportlab` (bereits Dependency)
 
 **Abnahme:** Auf einer Seite finden wir eine bewusst eingebaute Fehlstelle in < 30 Sekunden
-über Overlay + Enhance.
+über Overlay + Enhance. – *noch offen*, solange `enhanced.png` fehlt; die Vorschau unten
+deckt den Textteil der Aufgabe bereits ab.
+
+#### Textschicht auf dem Scan: `clean_text.html`
+
+Die Frage, die vor jeder Messung zu beantworten ist: **sieht das gesetzte Original auf dem
+Scan so aus, als gehörte es dahin?** Schriftart, Schriftgrad und Satzspiegel lassen sich
+nicht sinnvoll als Zahl fassen, aber sie lassen sich zeigen. `clean_text.py` legt dazu den
+LLM-Boxtext Wort für Wort auf die Tesseract-Wortboxen der Seite und das Original darunter:
+
+```
+python -m scripts.poc_textverify.clean_text --pages 14,119,122,214,711,813
+#  -> data/poc/textverify/clean_text.html (Einstiegsseite)
+#  -> data/poc/textverify/<seite>/clean_text.html + <seite>/page.jpg
+```
+
+- **Position und Größe kommen aus dem Scan, nicht aus der Schrift:** pro Wortbox wird der
+  Bereich der dunklen Pixel gemessen (`ink_rect()`, gegen Staub abgesichert) und die
+  gesetzte Schrift exakt auf diese Strichhöhe und -mitte gerechnet. Bei 200 dpi trifft das
+  gemessene Overlay die gedruckten Striche innerhalb von 1–3 px (gemessen an mehreren
+  Wörtern der Seite 14).
+- **Laufweite statt Streckung:** Schriftart und Satzspiegel weichen voneinander ab, deshalb
+  gibt es drei Ansichten: *angleichen* verteilt den Längenunterschied auf die
+  Buchstabenabstände (Form bleibt, Breite stimmt), *strecken* zieht die Zeichen auf die
+  Strichbreite, *natürlich* zeigt den ungefilterten Unterschied – je schlechter die drei
+  zusammenpassen, desto mehr weicht die Schrift ab.
+- **Regler:** Textquelle (LLM / Tesseract / LLM mit markierten Abweichungen), Schriftart,
+  Schriftgrad (Skalierung relativ zur Strichhöhe), Laufweite, Scan-Deckkraft bis zum
+  Ausblenden (reine Textschicht lesbar), BBox-Konturen, weißer Grund.
+- **Zuordnung:** die Leerraum-Wörter des LLM-Textes werden gegen die Tesseract-Wörter der
+  Box über normalisierte Schlüssel aligniert (Groß/Klein und Satzzeichen zählen nicht).
+  Rot unterstrichen heißt „LLM weicht ab“, rot strichpunktiert „hierfür gibt es keine
+  LLM-Lesung“, pink strichpunktiert ein Kasten, dessen LLM-Wort auf keine Wortbox passte –
+  ohne diese Fallbacks wäre der Rest der Seite schlicht unsichtbar. Die Kopfzeile zählt
+  mit, wie viele Wörter überhaupt eine Lesung haben (Seite 14: 481 von 513).
+
+Erste Auswahl wie bei `report.html`: die sechs repräsentativen Scanseiten 14, 119, 122,
+214, 711, 813. `page.jpg` und die HTML-Dateien sind wie der Rest der Laufdaten gitignored
+und mit einem Lauf von `clean_text.py` reproduzierbar. Zwei Dinge fallen dabei auf, die für
+Phase 3 interessant sind:
+
+1. Die Schriftmaße treffen sich fast: Breite je Zeichen relativ zur Strichhöhe misst das
+   Original (280 Wörter der Seite 14, bei denen beide Lesarten identisch sind) mit **0,804**,
+   `Courier New` mit **0,876** – rund 9 % Unterschied. Genau deshalb lohnt sich der Regler
+   *Laufweite*: er verteilt diese 9 % auf die Abstände, ohne die Zeichenform anzufassen,
+   und die Schrift liegt dann Zeichen für Zeichen auf dem Scan. Ohne Anpassung bleibt der
+   Unterschied als sichtbare Verschiebung stehen – das ist die ehrliche Antwort auf
+   „passt das Spacing“.
+2. Jeder rot unterstrichene Strich ist ein Wort, das Tesseract und LLM unterschiedlich
+   lesen – dieselbe Fehlerklasse, die Phase 2 finden soll (deren Schwellwert dort eine
+   Markierungsquote von 41 % ergab). Gemessen: rund **8 %** der Wörter auf Seite 14 und
+   **36 %** auf der dichten Listenseite 711.
 
 ### Phase 5 – Auswertung & Entscheidung *(½–1 Tag)*
 
