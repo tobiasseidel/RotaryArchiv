@@ -1,0 +1,1 @@
+"""PoC: Pixelgenaue OCR-Nachpruefung."""

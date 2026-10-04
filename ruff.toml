@@ -28,6 +28,12 @@ ignore = [
 "__init__.py" = ["F401"]  # Unused imports in __init__.py sind OK
 "tests/**/*.py" = ["E501"]  # Tests können längere Zeilen haben
 "scripts/**/*.py" = ["E402", "I001"]  # Scripts mit sys.path.insert
+# textalign normalisiert genau diese Zeichen (Gedankenstriche, Guillemets,
+# Bindestrich-Varianten) -- sie müssen im Code stehen, RUF001/RUF002
+# melden aber jede davon als "missverständlich". Auch die Tests schreiben
+# die Rohformen absichtlich.
+"scripts/poc_textverify/textalign.py" = ["RUF001", "RUF002"]
+"tests/test_poc/test_textalign.py" = ["RUF001"]
 
 [lint.isort]
 # Import-Sortierung

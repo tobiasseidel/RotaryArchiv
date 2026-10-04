@@ -25,6 +25,10 @@ repos:
       - id: check-json
       - id: check-added-large-files
         args: [--maxkb=1000]
+        # Ground-Truth-Fixpunkt des PoC: 2 MB JSON, gehoert ins Repo, damit
+        # die Auswertung ohne Datenbank reproduzierbar bleibt (siehe
+        # docs/poc_texterkennung_nachpruefung.md, Abschnitt .gitignore).
+        exclude: ^data/poc/textverify/dataset\.json$
       - id: check-merge-conflict
       - id: check-case-conflict
       - id: mixed-line-ending

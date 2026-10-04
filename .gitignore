@@ -23,7 +23,16 @@ ENV/
 *~
 
 # Data
-data/
+# (data/* statt data/, damit unten Ausnahmen greifen koennen -- git kann eine
+# Datei nicht mehr einschliessen, wenn bereits ein Elternverzeichnis aus ist)
+data/*
+!data/poc/
+data/poc/*
+!data/poc/textverify/
+data/poc/textverify/*
+# PoC-Fixpoint: der Ground-Truth-Datensatz gehoert ins Repo, sonst ist die
+# Auswertung nicht reproduzierbar (die DB selbst ist ignoret)
+!data/poc/textverify/dataset.json
 *.pdf
 *.jpg
 *.jpeg

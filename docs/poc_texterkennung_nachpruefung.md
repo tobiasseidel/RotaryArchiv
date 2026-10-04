@@ -1,0 +1,800 @@
+# PoC: Pixelgenaue OCR-Nachprüfung
+
+**Status:** Planung
+**Stand:** 2026-10-03
+**Umfang:** Proof of Concept – kein Frontend, keine DB-Migration, keine Pipeline-Änderung
+
+---
+
+## 1. Ziel
+
+Nach der Texterkennung durch das spezialisierte LLM (Bounding-Box-Ebene) prüfen, ob wir den
+erkannten Text gegen das Originalbild nachprüfen können:
+
+1. **Lokalisierung** – erkannte Wörter pixelgenau im Original verorten.
+2. **Verifikation** – den Text gegen das Bild abgleichen und OCR-Fehler zuverlässiger finden.
+3. **Darstellung** – Ergebnis als Overlay und kontrastverstärkte Ansicht nachvollziehbar machen.
+
+Der Fokus liegt auf **maschinengeschriebenen Texten** (Schreibmaschine/Druck), nicht Handschrift.
+
+### Abgrenzung (bewusst nicht im PoC)
+
+- DB-Schema / Alembic-Migrationen
+- API-Endpunkte und Frontend
+- Worker-/Pipeline-Integration
+- erneuter LLM-Lauf (wir verwenden die gespeicherten Texte)
+- CTC-Forced-Alignment (späterer Ausbauschritt, siehe Abschnitt 8)
+
+---
+
+## 2. Ausgangslage im Projekt
+
+| Vorhanden | Fundstelle |
+|---|---|
+| 103.643 BBoxen, davon 13.863 mit `ocr_results_data` (mehrere Engines) | `rotary_archiv.db` |
+| 2.085 manuell `confirmed` BBoxen → erste Ground-Truth-Quelle | `bboxes.review_status` |
+| 100 Seiten mit `PDF_NATIVE` → echter, nicht per OCR erzeugter Text als Referenz | `ocr_results.source` |
+| 226 Seitenbilder als PNG, sonst PDF + `extract_page_as_image()` | `data/documents/pages/` |
+| 226 Debug-Crops zum Sichtprüfen | `data/debug/bbox_crops/` |
+| Tesseract 5.4 mit `deu`, `deu_latf`, `eng` (Windows) | `TESSERACT_CMD` in `.env` |
+| `pytesseract.image_to_data()` wird bereits aufgerufen, **Wortkoordinaten aber verworfen** | `src/rotary_archiv/ocr/tesseract_ocr.py:87` |
+| Crop, Deskew, Preprocessing | `src/rotary_archiv/utils/image_utils.py` |
+| Zeichenweiser Vergleich (positionsweise – zu naiv) | `src/rotary_archiv/ocr/bbox_ocr.py:41` |
+| OpenCV + NumPy + reportlab (PDF mit Textlayer) | `requirements.txt` |
+
+### Feststellungen aus der Bestandsaufnahme
+
+- **Encoding ist sauber.** Die DB speichert korrekt UTF-8. Die anfänglich auffälligen `?` in
+  Konsolen-Ausgaben waren ein Problem der Windows-Konsole, nicht der Daten. Tatsächlich
+  enthalten 501 BBoxen ein `?`; davon sind 494 echte Fragezeichen, nur 7 stehen zwischen
+  Buchstaben und sind verdächtig auf einen fehlgeschlagenen Umlaut. Umlaut-Verteilung:
+  16.798 × `ä`, 6.930 × `ö`, 15.921 × `ü`, 11.285 × `ß` → Umlauterkennung funktioniert
+  grundsätzlich.
+- **Der vorhandene Vergleich ist zu naiv.** `compare_ocr_results()` vergleicht Zeichen
+  positionsgleich. Ein einzelner Auslassungs-/Einfügungsfehler verschiebt alle folgenden
+  Zeichen und erzeugt eine Kaskade von Scheinabweichungen. Das ersetzen wir durch ein echtes
+  Sequenz-/Wort-Alignment.
+- **Tesseract liefert schon mehr, als wir verwenden.** `image_to_data()` enthält Wortboxen,
+  Einzelkonfidenzen und Zeilennummern – aktuell wird nur der Mittelwert genutzt.
+
+### Koordinaten: `bbox_pixel` ist **kein** Pixelmaß
+
+Der wichtigste Befund der Datensatz-Erstellung – und ein Defekt im Bestandscode.
+Die Spalte heißt `bboxes.bbox_pixel`, enthält aber **keine Pixel**, sondern Koordinaten
+auf einem **0–1000-Raster je Achse**, so wie das OCR-LLM sie liefert. Umrechnung:
+
+```
+pixel = wert / 1000 × (ocr_results.image_width  bzw.  image_height)
+```
+
+Implementiert und getestet in `scripts/poc_textverify/coords.py` (`bbox_to_pixels()`).
+Reproduzierbar über:
+
+```
+python -m scripts.poc_textverify.coords_check              # Geometrie-Test, ~30 s
+python -m scripts.poc_textverify.coords_check --tesseract  # + Ausschnittstest, ~2 min
+```
+
+**Nachweis** (vier voneinander unabhängige Wege, alle zugunsten der 0–1000-Deutung):
+
+| Weg | Ergebnis |
+|---|---|
+| Wertebereiche über alle Dokumente | `x` endet konstant bei ~1000, nie bei der tatsächlichen Bildbreite (694, 697, 707, 715, 723 …) |
+| Geometrie gegen PDF-Textlayer, Dokument 15 | **214 : 2** Boxen zugunsten 0–1000; Median-Übereinstimmung **0,999** statt 0,922; ≥ 95 %: **91,6 %** statt 21,1 % |
+| Sichtprüfung, Seite 8 | Überlagerung gezeichnet: 0–1000-Boxen liegen auf dem Text, Pixel-Boxen sind nach rechts verrückt und ragen über den Seitenrand |
+| Ausschnittstest mit Tesseract (nicht zirkulär) | born-digital **10 : 0** (Ø F1 0,583 statt 0,000), Scans **16 : 2** (Ø F1 0,219 statt 0,024) |
+
+**Symptom im Bestandscode:** `bbox_ocr.py` reicht `bbox_pixel` ungekürzt an
+`crop_bbox_from_image()` (Zeile 369), also *als Pixel*. Bei Bildbreiten ≠ 1000 verschiebt
+sich der Ausschnitt nach rechts und wird am Rand abgeschnitten – die Zeilenanfänge fehlen.
+Das ist die wahrscheinliche Ursache dafür, dass in der DB `tesseract.text` als
+`'u Kt aS'` mit Konfidenz **0,365** steht: Tesseract liest dort schlicht die falsche Stelle.
+`job_processor.py:1704-1708` kennt das Problem und hantiert mit einer Heuristik
+(„wenn die Koordinate die Crop-Größe übersteigt, als 0–1000 deuten“), die `bbox_ocr.py`
+nicht anwendet.
+
+**Für den PoC folgt:** alle Zugriffe laufen über `bbox_to_pixels()`. Die Reparatur von
+`bbox_ocr.py` ist bewusst *nicht* Teil des PoC (Abgrenzung), wird aber in Phase 5 als
+Ergebnis mitgeliefert, weil sie die Wortlokalisierung von Phase 1 überhaupt erst
+verlässlich macht.
+
+### Datensatz-Status nach Phase 0/1
+
+Die Aufteilung ist **zweigeteilt** (beide entstehen in einem Lauf von
+`python -m scripts.poc_textverify.dataset`):
+
+| Datei | Inhalt | Größe | Repo |
+|---|---|---:|---|
+| `dataset.json` | ausschließlich Proben mit `gt_text` – der GT-Fixpunkt | 2,0 MB | ✅ eingecheckt |
+| `boxes.json` | **alle** Boxen aller Seiten (Overlay + Seitenwahl) | 5,0 MB | gitignored, Cache aus der DB |
+| `page_text.json` | `ocr_results.text` je Seite (Seitenschnitt) | 2,2 MB | gitignored |
+
+Grund für die Trennung: der Fixpunkt muss versioniert sein, der volle
+Boxbestand nicht – der wächst bei jeder Neuerzeugung um 5 MB und ist
+unmittelbar aus der Datenbank reproduzierbar. Ohne `boxes.json` zeigt die
+Overlay-Ansicht jedoch nur den geprüften Anteil einer Seite (Runner meldet
+das ausdrücklich).
+
+`dataset.json` – 1 992 Proben mit Ground Truth:
+
+| Kategorie | Anzahl | Bedeutung |
+|---|---:|---|
+| `ok_known_correct` | 1 695 | manuell `confirmed` Boxen, Negativekontrolle |
+| `ok` | 278 | ≥ 95 % Übereinstimmung mit dem PDF-Textlayer |
+| `placeholder` | 18 | `image` / `image_caption` – gar kein Text, kein Fehler |
+| `near` | 1 | 80–95 %, Breite-Box auf Seite 94 (259 Wörter), ref_sim 0,919 |
+
+Damit stimmen **278 von 279 auswertbaren Boxen** mit dem Textlayer überein – das bestätigt
+zunächst die Qualität der vorliegenden Erkennung *und* taugt als Ausgangslage für Phase 5:
+gepflanzte Fehler müssen sich eindeutig von diesem Hintergrund abheben.
+
+> **Korrektur:** Bisher stand hier `suspect: 1` und wurde als bekannte
+> GT-Schwäche gewertet. Die Ursache war tatsächlich ein Defekt in
+> `textalign.similarity()` (siehe Phase 1, Erkenntnis 4); seit der
+> Korrektur steht dieselbe Box als `near`.
+
+`boxes.json` enthält zusätzlich zu diesen 1 992 Proben 4 541 `no_gt`
+(Boxen, die niemand geprüft hat), 88 `rejected` (als falsch markiert, aber
+ohne korrigierten Text), 38 `no_reference` (Faksimile/Handschrift ohne
+Textlayer) und 24 `placeholder` ohne überlappenden Text – zusammen
+**6 683 Boxen auf 629 Seiten**.
+
+**Seitenpool** (`pages_per_document` in `boxes.json`):
+
+| Dokument | Seiten | Boxen | davon GT |
+|---|---:|---:|---:|
+| 9 | 208 | 2 008 | 245 |
+| 4 | 121 | 1 679 | 169 |
+| 2 | 104 | 1 294 | 255 |
+| 15 (born-digital) | 95 | 357 | 297 |
+| 5 | 88 | 1 168 | 865 |
+| 3 | 13 | 177 | 161 |
+| **Summe** | **629** | **6 683** | **1 992** |
+
+Boxverteilung je Seite: 1–3 → 112, 4–10 → 253, 11–20 → 204, 21+ → 60.
+Die fünf Scan-Dokumente wurden nach Ausbeute an `confirmed`-Boxen gewählt
+und decken 1 695 (81 %) der gesamten, in der Datenbank vorhandenen
+Negativekontrolle ab; `auto_confirmed` gilt **nicht** als GT
+(`bbox_ocr.py` setzt den Status per Tesseract-Vergleich – für unsere
+Prüfung zirkulär –, `job_processor.py` per LLM-Sichtlauf; aus der DB nicht
+unterscheidbar).
+
+---
+
+## 3. Architektur des PoC
+
+Eigenständiges Paket, das nur liest. Keine inhaltliche Änderung an
+`src/rotary_archiv/` – mit **zwei** bewussten, rein additiven Ausnahmen:
+
+1. `TesseractOCR.extract_words()` (Phase 1): eine neue Methode, die die
+   bisher verworfenen Wortkoordinaten aus `image_to_data()` zurückgibt.
+   Keine bestehende Methode wird verändert, dadurch läuft der PoC auf
+   demselben Code wie die Produktion, ohne sie zu berühren.
+2. Die Alignment-Funktion (Phase 2) so schreiben, dass sie später
+   austauschbar in `bbox_ocr.py:41` übernommen werden kann.
+
+```
+scripts/poc_textverify/
+├── __init__.py
+├── run.py            # CLI: python -m scripts.poc_textverify --pages 1001,1047
+├── dataset.py        # Seiten/BBoxen auswählen, Ground Truth zusammenführen
+├── wordloc.py        # Tesseract TSV → Wortboxen in Seitenkoordinaten
+├── align.py          # Wort-Alignment LLM-Text ↔ Tesseract-Text
+├── verify.py         # Prüfscore je Wort/BBox
+├── calibrate.py      # Precision/Recall gegen gepflanzte Fehler
+├── report.py         # Sichtprüfung: report.html mit Scan-Ausschnitten + Texten
+├── glyphmatch.py     # Kernfrage Phase 3: bildlicher Zeichenabgleich
+├── overlay.py        # PNG-Overlay, Kontrast-Varianten, HTML-Report
+└── metrics.py        # Auswertung gegen Ground Truth
+
+data/poc/textverify/
+├── report.html           # Sichtprüfung aller markierten Boxen (report.py)
+├── report/crops/<page>_<bbox>.png   # Ausschnitte dafür
+├── verify.json           # Rangliste der Prüfscore-Werte (run.py)
+└── <page_id>/
+    ├── overlay.png           # Original + farbige Wortboxen
+    ├── enhanced.png          # kontrastverstärkte Originalseite
+    ├── clean_text.html       # positionsgenauer, gut lesbarer Text-Layer
+    ├── words.json            # Wortboxen, Scores, Kandidaten
+    └── report.md             # Metriken dieser Seite
+
+tests/test_poc/           # synthetische Fixtures, laufen ohne DB und ohne Tesseract
+```
+
+**`.gitignore` – entschieden:** `data/*` ignoriert weiter alles unter `data/`, geöffnet ist
+gezielt nur `!data/poc/textverify/dataset.json` (2,0 MB, enthält auch die Dokumentpfade,
+damit der Runner ohne Datenbank läuft). Alle übrigen Artefakte (`overlay.png`, `words.json`,
+`boxes.json`, `page_text.json`, Seitenordner) bleiben außerhalb des Repos; sie sind aus
+`dataset.py` reproduzierbar.
+
+---
+
+## 4. Phasen
+
+### Phase 0 – Datensatz & Ground Truth *(½ Tag, blockiert alles)*
+
+**Aufgaben**
+
+- [x] Encoding klären – **erledigt, Ergebnis siehe Abschnitt 2**
+- [x] Stichprobe gewählt – **abweichend vom Ursprungsplan:** statt manueller Auswahl
+      zwei komplementäre Quellen:
+      1. **Dokument 15** (`ll_heft_13.pdf`, born-digital, QuarkXPress-Textlayer):
+         357 `OLLAMA_VISION`-Boxen mit **geometrischer** Ground Truth aus
+         `pdftotext -bbox` – die Zuordnung erfolgt über Flächenüberlappung, **nicht**
+         über Textalignment. Sonst wäre die Bewertung zirkulär.
+      2. **1 695 manuell `confirmed` Boxen** aus den Schreibmaschinen-Scans
+         (Doks 2, 3, 4, 5, 9 – 81 % der gesamten Negativekontrolle der
+         Datenbank): `gt_text = text` – sie messen, wie viele Fehlalarme das
+         Verfahren bei ohnehin korrekten Boxen produziert.
+- [x] `dataset.json` aufbauen – **1 992 Proben mit GT**, dazu `boxes.json` mit allen
+      6 683 Boxen; Aufteilung und Seitenpool siehe Abschnitt 2
+- [x] Koordinatenfrage klären – **`bbox_pixel` ist ein 0–1000-Raster, kein Pixelmaß**,
+      siehe Abschnitt 2; Umrechnung in `coords.py`
+- [ ] ~100 BBoxen manuell korrigieren, damit **echte OCR-Fehler** im Datensatz sind
+      *(zurückgestellt auf Phase 5: die Metrik liegt jetzt bei 278/279 – ein sauberer
+      Hintergrundwert, gegen den sich gezielt eingestreute Fehler messen lassen.
+      Manuell zu korrigieren wäre jetzt nur noch die endgültige Fehler-Referenz.)*
+- [x] Ziel ~300–500 BBoxen mit verlässlichem Referenztext – **1 992 erreicht**
+      (von ursprünglich 757; die Obergrenze der `confirmed`-Auswahl wurde aufgehoben,
+      s. Erkenntnis 1 in Phase 1)
+
+**Abnahme:** Jede BBox im Datensatz hat `gt_text`. ✅ 1 992/1 992
+(`gt_source`: `native_word_overlap` | `manual_confirmed`; `none` kommt in
+`dataset.json` nicht mehr vor, die 38 Boxen ohne Textlayer stehen nur noch
+in `boxes.json`).
+
+### Phase 1 – Wortlokalisierung *(1–2 Tage)*
+
+**Aufgaben**
+
+- [x] `TesseractOCR.extract_words()`: `image_to_data()` → `[{text, conf, box}]` zurückgeben
+      (Bestandsfunktion erweitern, nicht ersetzen) – **erledigt**,
+      `src/rotary_archiv/ocr/tesseract_ocr.py`. Konfidenz wie im Rest der
+      Klasse auf 0–1 normalisiert, zusätzlich `block`/`par`/`line` für die
+      Zeilenzugehörigkeit.
+- [x] Koordinatentransformation → Seite – **bewusst anders umgesetzt** als
+      geplant, siehe „Abweichung“ unten. Umsetzung in `wordloc.py`
+      (`PageGeometry`, `bbox_on_page`, `load_page_image`).
+- [x] Ergebnis: pro BBox Wortliste mit Pixelboxen auf **Seitenebene**
+- [x] Sichtprüfung: `overlay.png` mit Wortboxen für 10 Seiten, manuell beurteilt
+- [x] Repräsentative Seitenauswahl: `select_pages()` in `run.py`, zweifach
+      gestreut (Dokument × Boxzahl), `--native N` für geburtige Seiten,
+      `--pages`/`--all` als Übersteuerung. Deterministisch, 4 Regressionstests.
+- [x] Seitenschnitt in `words.json`: `page.coverage` (eindeutig gezählte
+      Tesseract-Wörter in BBoxen / alle) und `page.agreement_page`
+      (ganze Seite als eine Box, vgl. Erkenntnis 5)
+- [x] `textalign.similarity()` korrigiert (Erkenntnis 4), Datensatz neu
+      erzeugt – die `suspect`-Box klassiert sich dadurch als `near`
+
+**Abweichung: ganze Seite statt Ausschnitt.** Geplant war, pro BBox einen
+Ausschnitt zu lesen und die Wortboxen zurück auf die Seite zu rechnen.
+Umgesetzt wird: **ein Tesseract-Lauf pro Seite**, die BBox wird in den
+Seitenraum übersetzt und geschnitten. Gründe:
+
+- Wortboxen für die Überlagerung fallen sowieso pro Seite an – ein Lauf
+  statt *n* Läufen (3,3 s vs. pro Box).
+- Es entfällt die fehleranfällige Rückrechnung Ausschnitt → Seite
+  (DPI, Deskew, Versatz).
+- Ausschnitte von 30 × 18 px, wie sie bei kleinen Boxen herauskämen, sind
+  für Tesseract unbrauchbar.
+- PSM 3 (automatisch) passt zu ganzen Seiten besser als PSM 6
+  (einheitlicher Block), das `bbox_ocr.py` für Ausschnitte verwendet.
+
+Die DPI- und Deskew-Logik wird dennoch wiederverwendet, nur nicht auf den
+Ausschnitt bezogen: `load_page_image()` extrahiert mit
+`settings.pdf_extraction_dpi` **und begradigt wie beim OCR-Lauf**, danach
+skaliert `PageGeometry` vom Bildraum des LLM (`ocr_results.image_width/
+height`) in den Seitenraum. Das Deckungsgleichheitsverhältnis wird
+geprüft (`aspect_deviation`, Toleranz 2 %) und die Box im Zweifel
+verworfen statt still falsch platziert.
+
+**Erkenntnisse**
+
+1. **`DocumentPage.deskew_angle` ist eine Falle.** In 523 von 618 Seiten
+   der Scans (Doks 2, 4, 5, 9) ist der Winkel gesetzt, während das OCR
+   ohne Deskew lief – er wurde per Nachlauf-Messung nachgefüllt
+   (`pages.py:463`, Filter `deskew_angle IS NULL`). Verlässlich ist
+   allein `bboxes.deskew_angle`, das aus `bbox_data[*].deskew_angle`
+   stammt, d. h. dem tatsächlich angewandten Winkel: dort steht bei
+   genau diesen 523 Seiten `None`. Wer nach `DocumentPage` begradigt,
+   dreht die Seite um ±1° weg von den gespeicherten Koordinaten –
+   `bbox_ocr.py:367` tut genau das. Für Dokument 15 stimmt beides
+   (nur 2 von 98 Seiten sind geneigt, Winkel identisch).
+2. **Wörter dürfen nicht nach `(y, x)` sortiert werden.** Die Scans sind
+   durchweg ±1° geneigt; über eine Zeilenlänge von 1600 px sind das
+   rund 28 px Steigung, die die Sortierung **kehrt herum** macht.
+   Erstes Ergebnis: `'EN CLUB-DRESD ROTARY'` statt
+   `'ROTARY CLUB DRESDEN'`, und die mittlere Übereinstimmung fiel von
+   0,98 auf 0,16, obwohl jede Wortbox richtig auf dem Wort saß.
+   Korrektur in `words_in_box()`: Zeilen nach Tesseracts
+   `block`/`par`/`line`, sonst visuell über die senkrechte Überlappung
+   zum unmittelbaren x-Nachbarn. Zwei Regressionstests.
+3. **Seiten mit „zu wenigen Boxen“ waren ein Artefakt der Auswahl.**
+   Seite 43 hatte in der Datenbank 17 OCR-Boxen (davon 2 im alten
+   Datensatz), Seite 77 sechs (davon 3), Seite 149 vierzehn (davon 1).
+   Ursache: `build_confirmed_samples(limit=400)` schnitt die Auswahl bei
+   genau 400 Boxen mitten in Dokument 4 ab; Dokumente 5–14 kamen gar nicht
+   vor, obwohl die Datenbank 2 085 bestätigte Boxen in 13 Dokumenten hat.
+   Wer daraus folgerte, das LLM erkenne auf diesen Seiten fast nichts, sah
+   den Prüfstand, nicht den Erkennungsstand. Deshalb: `dataset.json` führt
+   nur noch Ground Truth, `boxes.json` den **vollen** Boxbestand (6 683
+   Boxen auf 629 Seiten), und der Runner meldet ausdrücklich, wenn
+   `boxes.json` fehlt. Echte Ausnahmeseiten gibt es trotzdem (69 in der
+   Datenbank mit ≤ 2 Boxen) – sie sind über den erweiterten Seitenpool
+   überhaupt erst erreichbar.
+4. **`textalign.similarity()` liefert bei lokalem Versatz 0,0.** Der
+   Suchanker wird aus den Positionen des längsten gemeinsamen Blocks
+   gebildet, der zulässige Fensterbereich dagegen allein aus der
+   Gesamtlängen-Differenz. Liegt der Anker außerhalb von
+   `0 … len(reference) - len(candidate)` und tiefer als −10, prüfte die
+   ±10-Jitter-Schleife **kein einziges Fenster** und gab 0,0 zurück –
+   obwohl die Texte übereinstimmen. Realfall Seite 20: offset −14 bei
+   room 12, Übereinstimmung 0,00 statt 0,984. Betroffen war auch die
+   Phase-0-GT: die einzige `suspect`-Box (Seite 94) war kein
+   GT-Artefakt, sondern dieser Defekt – sie steht jetzt als `near`
+   (0,919). Korrektur: Anker in den gültigen Bereich klemmen; vier
+   Regressionstests.
+5. **Die ganze Seite als Box braucht kein neues Modul** – `words.json`
+   enthält den Seitenschnitt bereits: `page.coverage` (Anteil der
+   Tesseract-Wörter, die in *irgendeiner* BBox liegen, eindeutig gezählt)
+   und `page.agreement_page` (LLM-Seitentext `ocr_results.text` gegen die
+   Tesserakt-Lesung der ganzen Seite). Beide sind unabhängig von der
+   Segmentierung und beantworten genau die Frage bei sparsamen Seiten:
+   wie viel der Seite wird überhaupt geprüft. Auf Seite 813 z. B. nur 27 %
+   (eine BBox, der Rest unbedeckt), auf Seite 20 dagegen 99 %.
+
+**Erste Messung – nur geprüfte Boxen** (10 Seiten, 4 050 Wörter, 56 BBoxen, davon 7 Platzhalter):
+
+| Kennzahl | Wert |
+|---|---:|
+| Übereinstimmung LLM ↔ Tesseract, Median (n=49) | **0,979** |
+| Ø (n=49) | 0,890 |
+| ≥ 0,95 | 32 von 49 |
+| < 0,80 | 11 von 49 – **alle auf einer Seite** (121, Dok 3) |
+| Boxen ohne zugeordnetes Wort | 1 (Platzhalter `image`) |
+| Laufzeit | 0,8–3,6 s pro Seite |
+
+Seite 121 ist ein qualitativ schlechter Scan: Ø-Konfidenz 0,47,
+Tesseract liest dort `'ed et ah g Ped [23 ae ks bc @ w Bie & 3'`, wo das
+LLM korrekt „Rotary Club Dresden“ liefert. Das ist kein Problem der
+Wortlokalisierung, sondern der Erkennungsqualität – genau der Grund,
+warum Phase 2 die Konfidenz als Score-Bestandteil mitführt und Phase 3
+den Pixelabgleich braucht.
+
+**Zweite Messung – repräsentative Auswahl, vollständiger Boxbestand**
+(`--n 10` nach den Erkenntnissen 3 und 5; Zahlen aus den erzeugten
+`words.json` nachgerechnet):
+
+Auswahl: Dokumente 2:2, 3:1, 4:2, 5:2, 9:2, 15:1 – Boxen je Seite von
+1 (Seiten 20, 214, 813) über 14/33/43/74 bis 101 (Seite 95), d. h. der
+gesamte Bereich der Pool-Verteilung ist abgedeckt und die geburtige
+Seite ist mit genau einem Platz dabei.
+
+| Kennzahl | Wert |
+|---|---:|
+| Seiten / Boxen / Wörter | 10 / 273 / 3 604 |
+| Ø Tesseract-Konfidenz | 0,833 |
+| Übereinstimmung LLM ↔ Tesseract, Median (n=269) | **0,946** |
+| Ø (n=269) | 0,806 |
+| ≥ 0,95 | 129 von 269 |
+| < 0,80 | 77 von 269 |
+| Deckung der Seite durch BBoxen, Ø / Median | **82,9 % / 89,9 %** |
+| Seiten mit < 80 % Deckung | 3 von 10 (285: 71 %, 813: 27 %, 1296: 75 %) |
+| Seitenabgleich ganze Seite, Ø / Median | 0,781 / 0,829 |
+| Laufzeit | 0,9–5,5 s pro Seite |
+
+Die 77 Werte unter 0,80 verteilen sich extrem ungleich: Seite 711 (43
+Boxen) liegt im Mittel bei 0,58, Seite 813 (eine Box) bei 0,16 – die
+übrigen sieben Seiten liegen zwischen 0,77 und 0,99. Genau diese
+Konzentration ist das Signal, das Phase 2 heben soll.
+
+Der Mittelwert 0,806 liegt deutlich unter den 0,890 der ersten Messung –
+keine Verschlechterung, sondern ein Effekt der Auswahl: dort hatte ein
+Mensch die Boxen **vorher** für korrekt erklärt, hier zählen alle.
+
+Auffällig im Detail:
+
+- **Seite 20** (eine Box, 99 % Deckung): LLM-Text 3 559 gegen
+  Tesseract-Text 3 560 Zeichen – Übereinstimmung 0,984. Vor der
+  Korrektur von `similarity()` stand hier 0,00 (Erkenntnis 4).
+- **Seite 813** (eine Box, 27 % Deckung): die BBox bedeckt nur den
+  ersten Absatz, der Rest der Seite ist ungeprüft; der Boxtext umfaszt
+  41 077 Zeichen bei 147 zugeordneten Worten, Uebereinstimmung 0,16.
+- **Seite 711** (43 Boxen, 81 % Deckung): einzelne Boxen stimmen sehr
+  gut (0,90–1,00), der Mittelwert zerfällt durch drei Boxen ohne Wort
+  und mehrere Zeilen, die Tesseract anders segmentiert.
+
+**Abnahme:** ≥ 95 % der Wörter liegen sichtbar auf dem richtigen Wort
+(manuelle Stichprobe, 200 Wörter). ✅ Sichtprüfung der ersten Auswahl
+von `overlay.png` auf 14, 77, 1245, 1285: jede Wortbox auf dem
+zugehörigen Wort, BBoxen decken die Textblöcke ab, die begradigte Seite
+1245 (3,14°) stimmt ebenfalls. ✅ Nach Auswahlwechsel erneut geprüft auf
+813 (sparsam: eine BBox über 27 % der Seite, Rest korrekt unbedeckt
+gelassen) und 95 (101 BBoxen, alle gezeichnet, Mehrheit auf ihrem Text;
+die rechtsschriftige Namenspalte bleibt ohne BBox und ist über die
+Deckung sichtbar).
+
+### Phase 2 – Textabgleich & Prüfscore *(1–2 Tage)*
+
+**Aufgaben**
+
+- [x] Wortbasiertes Alignment (Levenshtein/Diff auf Wortebene) statt zeichenweisem
+      Vergleich → Status je Wort: `match | mismatch | missing | extra`
+- [x] Prüfscore je BBox aus: Alignment-Ähnlichkeit, mittlerer Tesseract-Konfidenz,
+      Tintenmetrik. Statt der `black_pixels_per_char`-Werte aus der DB wird die
+      Tinte im PoC neu aus dem Seitenbild gemessen – die DB-Metrik skaliert die
+      X-Koordinate mit 0,7 und trifft nur bei Bildbreite ~694 zufällig zu
+      (`quality_metrics.BBOX_CROP_X_SCALE`), außerdem zählt sie `len(text)` statt
+      Glyphen.
+- [x] Ausgabe `words.json` + Fehler-Ranking
+- [x] Kalibrierung gegen Ground Truth: welche Schwelle erkennt echte Fehler?
+      → Precision/Recall der Fehlererkennung
+- [x] Sichtprüfung als `report.html`: Ausschnitt der Box aus dem Originalscan
+      neben LLM-Text, Tesseract-Lesung und Ground Truth, mit Urteilsknopf je
+      Box (`python -m scripts.poc_textverify.report`)
+
+**Abnahme:** Fehlerdetektion mit Precision ≥ 0,6 bei Recall ≥ 0,7 gegen `gt_text`.
+
+> Ergebnis ist auch ohne Phase 3 verwertbar: Es beantwortet, ob die Nachprüfung überhaupt
+> Fehler findet – bevor aufwändige Pixelvergleiche gebaut werden.
+
+#### Ergebnis der Abnahme: **nicht erfüllt** (Messung vom 04.10.2026)
+
+Reproduzierbar mit
+
+```
+python -m scripts.poc_textverify.calibrate --target-gt 400 --rate 0.10 --seed 7
+```
+
+Auswahl und Umfang: 1 797 saubere GT-Boxen (`gt_text == text`) auf 310 Seiten
+stehen zur Verfügung, daraus stratifiziert nach Dokument und Seitenreihenfolge
+72 Seiten mit rund 429 Boxen. Bewertet werden **427 Fälle**, davon **50 mit
+gepflanztem Fehler (11,7 %)** – `drop_word` 11, `dup_word` 15, `substitute` 12,
+`transpose` 12. 2 Boxen hatten kein einziges Tesseract-Wort, 0 waren nicht
+vergleichbar. Tesseract-Laufzeit 371 s für die 72 Seiten.
+
+**Beste Parameterkombination** (`trust_weight` 0, `ink_weight` 0, Schwelle 0,05):
+
+| Kennzahl | Wert |
+|---|---:|
+| Precision | **0,206** |
+| Recall | 0,720 |
+| F1 | 0,320 |
+| gefunden / gepflanzt | 36 von 50 |
+| Fehlalarme | 139 |
+| davon `drop_word` | **11 von 11** |
+| davon `dup_word` | 12 von 15 |
+| davon `transpose` | 8 von 12 |
+| davon `substitute` | **5 von 12** |
+| Abnahme (≥ 0,60 bei ≥ 0,70) | **NICHT ERFÜLLT** |
+
+PR-Kurve derselben Kombination:
+
+| Schwelle | Precision | Recall | F1 |
+|---:|---:|---:|---:|
+| 0,05 | 0,206 | 0,720 | 0,320 |
+| 0,10 | 0,215 | 0,560 | 0,311 |
+| 0,15 | 0,215 | 0,460 | 0,293 |
+| 0,20 | 0,179 | 0,340 | 0,234 |
+| 0,25 | 0,159 | 0,280 | 0,203 |
+| 0,30 | 0,128 | 0,200 | 0,156 |
+| 0,40 | 0,145 | 0,180 | 0,161 |
+| 0,50 | 0,154 | 0,120 | 0,135 |
+| 0,60 | 0,050 | 0,020 | 0,029 |
+
+Auch jenseits der beschrifteten Stichprobe markiert die Empfehlung **41,1 %**
+aller entscheidbaren Boxen (419/1 020), ohne `gt_text` sogar **44,0 %**
+(248/564). Der ehrlichere Wert liegt also *unter* der gemessenen Precision,
+weil die Negativbeispiele bestätigte – also günstige – Boxen sind.
+
+#### Untersuchte Signale im Vergleich
+
+Alle Merkmale auf denselben 427 Fällen; AUC = Fläche unter der ROC-Kurve,
+„bestes P“ = höchste Precision bei Recall ≥ 0,70.
+
+| Merkmal | AUC | bestes P bei R ≥ 0,70 |
+|---|---:|---:|
+| Boxtext ↔ LLM-Seitentext (`contain`) | **0,790** | **0,265** |
+| Ausschnitt-Schnittmenge Boxtext ↔ Seitentext (`region`) | 0,731 | 0,197 |
+| Tesseract-Alignment `discrepancy` | 0,712 | 0,206 |
+| Tintenabweichung `ink_signal` | 0,493 | – (nicht trennend) |
+| mittlere Tesseract-Konfidenz | 0,412 | – (invers informativ) |
+| beste gewichtete Summe über alle Signale | 0,790 | 0,265 |
+
+Die Kombination bringt nichts: Jedes Zulegen von `discrepancy` oder `region`
+zum Seitentext-Signal *verschlechtert* die Precision bei festem Recall. Die
+Merkmale sind nicht unabhängig – sie messen alle „stimmt der Boxtext mit einer
+zweiten Lesart überein", und die zweite Lesart macht dieselben Fehler wie die
+erste.
+
+**Theoretische Untergrenze:** Bei 11,7 % Fehleranteil entsprechen
+Precision 0,60 bei Recall 0,70 einer Falschalarmquote von 6,2 %. Unter der
+grob gültigen Annahme gleichstreuender Merkmale bräuchte das eine **AUC von
+rund 0,93** – gemessen sind 0,79.
+
+#### Warum: das Rauschen ist so groß wie das Signal
+
+Wortalignment auf bekannt **korrektem** Text (377 Negative) nach dem
+Tokenisierungs-Fix:
+
+| Kennzahl | vorher | nachher |
+|---|---:|---:|
+| Diskrepanz Median / p75 / p90 | 0,053 / 0,355 / 0,672 | **0,018 / 0,115 / 0,489** |
+| abweichende Token | 18,9 % | **12,8 %** |
+| AUC des Signals | 0,653 | **0,712** |
+
+Der Fix (Erkenntnis 6) hat das Rauschen also um mehr als ein Drittel
+gesenkt – und die Precision nur von 0,187 auf 0,206 gebracht. Der Grund steht
+in der Tabelle oben: ein gepflanzter Einzelwortfehler verschiebt die
+Diskrepanz einer Box mit 8 Token um etwa 0,125, ein Zeichenfehler um etwa
+0,01–0,03. Das Rauschen derselben Größe liegt bei p75 = 0,115. **Signal und
+Rauschen überlappen**, und keine Gewichtung kann sie trennen, weil beide
+dieselbe Form haben.
+
+Die Sortierung nach Fehlerart bestätigt die Diagnose strukturell:
+
+- `drop_word` **11/11** und `dup_word` 12/15 werden gefunden – das sind
+  Wortgrenzen-Fehler, und genau die sieht das Wortalignment.
+- `substitute` 5/12 und `transpose` 8/12 fallen durch – Einzelzeichen in
+  einem Wort. Dafür bräuchte es die Pixel-Ebene aus Phase 3.
+
+#### Erkenntnisse
+
+6. **Tokenisierung war die größte Rauschquelle.** Die Wortgrenzen der beiden
+   Lesarten stimmen nicht überein: das LLM liefert eine Überschrift als
+   `SEKRETARIAT:WAISENHAUSSTR.20`, Tesseract als `SEKRETARIAT: WAISENHAUSSTR.
+   20`; `join_words()` wirft die Zeilenumbrüche weg, sodass aus
+   `Golfspielan-\nlage` ein `Golfspielan- lage` wird. Beides erzeugte einen
+   Wanderteff von mehreren Fehlern bei identischem Inhalt. `align.tokenize()`
+   trennt jetzt an jedem nicht-wortbildenden Zeichen und stellt auf der
+   Tesseract-Seite Zeilenenden-Bindestriche wieder her (Tests
+   `test_satzzeichen_ist_woertrenner`, `test_tesseract_zeilenenden_...`).
+
+7. **Der LLM-Seitentext ist die beste verfügbare zweite Lesart – und trotzdem
+   zu schwach.** `ocr_results.text` liefert AUC 0,790 (gegen 0,712 für
+   Tesseract), weil beide Lesarten aus derselben Quelle stammen und damit
+   dieselbe Segmentierung haben. Er taugt aber nicht als Referenz:
+   - Auf 47 der 634 Seiten mit Seitentext (7 %) degeneriert er in
+     Wiederholungsschleifen (`i,i,i,i…`, `1-1-1-1…`); die Boxen dieser Seiten
+     haben eine `contain`-Median von 0,455, obwohl sie korrekt sind.
+   - Auf 61 Seiten (10 %) ist der Seitentext deutlich kürzer als die Summe der
+     Boxtexte (p5 des Verhältnisses 0,24) – Inhalte fehlen schlicht.
+   - Selbst auf den 534 unauffälligen Seiten sind nur **302 von 1 576
+     (19 %)** sauberen Boxen zu mehr als 97 % im Seitentext enthalten. Der
+     Grund ist nicht Messfehler, sondern inhaltlich: Überschriften, Tabellen
+     und Seitenränder stehen in den Boxtexten, aber nicht im Fließtext
+     (`6. JAHRGANG NR. 4 (234)`, `Präsident: K.v.Frenckell / Vicepris.:
+     Koppenberg …`).
+   - Nur 52 % (815/1 573) der sauberen Boxtexte sind als Teilstring im
+     normalisierten Seitentext enthalten.
+
+8. **„Beide Referenzen einig gegen die Box“ rettet die Precision nicht.** Die
+   Idee, nur zu markieren, wenn Tesseract *und* Seitentext am selben Token
+   widersprechen (Auszählung über alle 427 Fälle), bringt AUC 0,675 und
+   Precision 0,201 – schlechter als der Seitentext allein. Der Grund: alle
+   drei Lesarten lesen dasselbe schwierige Schriftbild, sie scheitern also
+   **gemeinsam** an denselben Stellen, statt unabhängig zu sein.
+
+9. **Boxlänge hilft nicht.** Der Fehlerbeitrag einer Pflanzung ist konstant
+   (ein Token), das Tesseract-Rauschen wächst mit der Länge – klingt nach
+   einem Hebel für kurze Boxen, ist aber messbar keiner: aufgeteilt nach
+   `n_units` (0–6 / 6–12 / 12–25 / 25–60 / > 60) liegt die beste Precision
+   je Stratum zwischen 0,15 und 0,31, nirgends bei 0,6.
+
+> **Fazit:** Textvergleich allein erreicht die Abnahme nicht – nicht mit
+> Tesseract, nicht mit dem LLM-Seitentext, nicht mit ihrer Kombination. Das
+> ist die quantitative Begründung für Phase 3: gefragt ist ein Verfahren, das
+> den *Beweis* liefert statt einer zweiten Lesart, und das ist der
+> zeichenweise Pixelabgleich. Gleichzeitig ist die Sortierung selbst bei
+> 41 % Markierungsquote brauchbar: `drop_word` wird vollständig gefunden, die
+> strukturellen Fehler also fast immer.
+
+#### Sichtprüfung: `report.html`
+
+Die Zahl allein sagt nicht, ob eine Markierung **berechtigt** ist – dafür muss
+man den Ausschnitt neben den beiden Lesarten sehen. `report.py` baut daraus eine
+einzige HTML-Datei:
+
+```
+python -m scripts.poc_textverify --pages 14,119,122,214,711,813 \
+    --threshold 0.05 --ink-weight 0 --trust-weight 0
+python -m scripts.poc_textverify.report          # -> data/poc/textverify/report.html
+```
+
+Je Karte (Standard: nur die markierten Boxen, `--all` für alle):
+
+- Ausschnitt der Box aus dem Originalscan, in der Boxfarbe gerahmt und auf
+  Anzeigebreite skaliert – schmale Boxen dadurch vergrößert;
+- **LLM-Text** (der zu prüfende), **Tesseract-Lesung** derselben Box,
+  **Ground Truth**, sofern vorhanden;
+- Einzelwerte des Prüfscores und die Alignment-Unterschiede als Liste;
+- Hinweis `bekannt korrekt → Markierung = Fehlalarm`, wenn die Box zu den
+  bestätigten GT-Boxen gehört – dort ist jede Markierung per Definition falsch;
+- Link auf die ganze Seite (`overlay.png`) und zwei Urteilsknopfe
+  (`berechtigt` / `Fehlalarm`), deren Zähler im Kopf mitläuft.
+
+Die Urteile liegen im `localStorage` des Browsers, es wird also keine
+Ergebnisdatei geschrieben. Ausschnitte liegen unter
+`data/poc/textverify/report/crops/` und sind wie der Rest der Laufdaten
+gitignored. Erste Auswahl: 6 repräsentative Scanseiten (14, 119, 122, 214,
+711, 813), 93 Boxen, davon 77 markiert – sichtbar daran, dass die Mehrheit
+Fehlalarme sind, also die gemessene Precision von 0,206 im Bild bestätigt.
+
+### Phase 3 – Bildlicher Zeichenabgleich *(2–3 Tage, das eigentliche Risiko)*
+
+Nur für Wörter, die in Phase 2 auffällig sind. Drei Varianten parallel, dann vergleichen:
+
+| Variante | Idee | Erwarteter Aufwand |
+|---|---|---|
+| **A – Render-and-Compare** | Kandidatentext mit PIL rendern (Schriftgröße/Grundlinie aus Wortboxen schätzen), binarisieren, per Distanztransform mit Original abgleichen; Varianten für Verwirr-Zeichen erzeugen (`rn`↔`m`, `e`↔`c`, `l`↔`1`, `ä`↔`a`) und bewerten | mittel |
+| **B – Dokumentinterne Zeichenvorlagen** | Gut erkannte Zeichen derselben Schreibmaschinenseite sammeln, pro Zeichen gemittelt/geclustert, unsichere Zeichen dagegen abgleichen | mittel–hoch |
+| **C – Baseline** | zweite Tesseract-Lektüre mit anderem PSM bzw. `deu_latf`, Konfidenz-Vergleich | niedrig |
+
+Ausgabe: pro auffälligem Wort beste Kandidatin + Score + Vergleichsbild (`…_cmp.png`).
+
+**Abnahme / Go-No-Go**
+
+- Variante A oder B erkennt ≥ 60 % der Phase-2-Fehler **zusätzlich** oder **korrigiert sie
+  messbar**, oder
+- Fehlalarmquote ≤ 20 %,
+- Variante C als Referenz: wenn C alles allein schafft, sparen wir uns A/B.
+
+### Phase 4 – Overlay & Lesbarkeit *(1–2 Tage)*
+
+**Aufgaben**
+
+- [ ] `overlay.png`: Original + Wortboxen eingefärbt nach Score (grün/gelb/rot) +
+      Korrekturvorschläge als Label
+- [ ] `enhanced.png`: CLAHE + Otsu-Binarisierung der Originalseite → Originaltext deutlich
+      besser lesbar, direkt daneben
+- [ ] `clean_text.html`: statische Einzeldatei mit positionsgenauem, kontrastreichem Text
+      (Wort für Wort an `words.json`-Koordinaten) – **kein Produkt-Frontend**, nur zum
+      Nachschlagen im Browser
+- [ ] optional: PDF mit echtem Textlayer via `reportlab` (bereits Dependency)
+
+**Abnahme:** Auf einer Seite finden wir eine bewusst eingebaute Fehlstelle in < 30 Sekunden
+über Overlay + Enhance.
+
+### Phase 5 – Auswertung & Entscheidung *(½–1 Tag)*
+
+| Metrik | Frage |
+|---|---|
+| Wortfehlerrate vorher / nachher Phase 3 | Bringt die Nachprüfung echten Zugewinn? |
+| Precision/Recall der Fehlererkennung (Phase 2) | Lohnt sich die Nachprüfung grundsätzlich? |
+| Anteil „nur Encoding“-Fehler | (geklärt – kein Faktor mehr, siehe Abschnitt 2) |
+| Laufzeit je BBox / je Seite | Skaliert es auf 3.769 Seiten? |
+| Manuelle Sichtung: Overlay korrekt positioniert? | Ist die Darstellung brauchbar? |
+
+Ergebnis: **Go / No-Go / Modell-Tausch** als einseitige Entscheidungsvorlage.
+
+---
+
+## 5. Reihenfolge & Risiko
+
+```
+Phase 0 ──► Phase 1 ──► Phase 2 ──┬──► Phase 3 ──► Phase 4 ──► Phase 5
+                                  │
+                                  └── wenn Score schon reicht: direkt 4
+                                        Go/No-Go #1: finden wir Fehler überhaupt?
+                                  Go/No-Go #2: bringt Pixelabgleich Zusatzwert?
+```
+
+- **Phasen 0–2 sind risikoarm** und liefern allein schon einen brauchbaren Prüfmechanismus.
+- **Phase 3 ist der eigentliche Wagnis** – deshalb eigene Phase mit klaren
+  Abnahmekriterien und günstiger Baseline C.
+- **Empfehlung:** Vor A/B zuerst `deu_latf` und PSM-Varianten (C) ausprobieren – oft ist die
+  zweite Tesseract-Lektüre schon der halbe Weg.
+
+**Geschätzter Aufwand: 5–8 Tage** bis zur Entscheidungsvorlage.
+
+---
+
+## 6. Teststrategie
+
+- **Synthetische Fixtures:** mit PIL bekannten Text rendern → Alignment, Glyphenmatch und
+  Overlay sind ohne DB und ohne Tesseract-Fehlerfälle deterministisch testbar
+  (`tests/test_poc/`).
+- **Tesseract-Integrationstest** mit einem kleinen, versionierten Bild.
+- **Ground-Truth-Abgleich** (`metrics.py`) läuft als Skript, nicht als Unit-Test
+  (benötigt das Tesseract-Binär und den Datensatz).
+
+---
+
+## 7. Laufzeitumgebung: Windows-Dev vs. NAS/Portainer
+
+**Kurzantwort: Tesseract läuft im Container – kein separates Service-Container nötig.**
+
+`pytesseract` ist nur ein Wrapper, der das native `tesseract`-Binär als Subprozess aufruft
+und das Bild über Stdin reicht. Es gibt keinen Client/Server-Verkehr zwischen Containern.
+Wer das Binär im selben Container hat, kann es direkt nutzen – die Python-Codebasis bleibt
+**identisch** auf Windows und Linux.
+
+### Empfohlene Lösung: Tesseract ins gemeinsame Image bauen
+
+`backend` und `worker` bauen beide aus demselben `Dockerfile`. Ein Eintrag genügt also für
+beide Prozesse:
+
+```dockerfile
+FROM python:3.11-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    poppler-utils \
+    tesseract-ocr \
+    tesseract-ocr-deu \
+    tesseract-ocr-deu-latf \
+    tesseract-ocr-eng \
+    tesseract-ocr-osd \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+Danach in `.env.docker`:
+
+```bash
+TESSERACT_ENABLED=true
+# In Linux ist das Binär simply "tesseract" im PATH – KEIN Windows-Pfad:
+TESSERACT_CMD=tesseract
+```
+
+Der Config-Default ist bereits `tesseract_cmd: str = "tesseract"`
+(`src/rotary_archiv/config.py:37`), d.h. ohne Setzen funktioniert es im Container ohnehin.
+Nur das Windows-`.env` überschreibt es lokal auf `C:\Program Files\...` – die beiden Dateien
+dürfen also nicht verwechselt werden.
+
+> **Wichtig für den PoC:** Der PoC ruft Tesseract ebenfalls auf. Auf dem Windows-Rechner
+> läuft er direkt (das Binär ist installiert), auf der NAS entweder im Container
+> (`docker compose run --rm worker python -m scripts.poc_textverify ...`) oder in einem
+> separaten schlichten Tesseract-Container.
+
+### Warum nicht ein eigener OCR-Service-Container?
+
+| | Tesseract im App-Container (empfohlen) | Eigener OCR-Container mit HTTP-API |
+|---|---|---|
+| Aufwand | 5 Zeilen Dockerfile | neuer Service, API-Schicht, Serialisierung |
+| Latenz | Subprozess, µs–ms | Netzwerk pro Bild |
+| Bildtransport | nichts zu übertragen | Bild als Base64/Datei zwischen Containern |
+| Skalierung | folgt worker | eigene Skalierung nötig |
+| Isolation | Tesseract stürzt mit worker ab | isoliert |
+| Wartung | apt-Paket im bestehenden Image | zweites Image, Versions-Abgleich |
+
+Ein eigener Container lohnt erst, wenn Tesseract getrennt von Python skaliert oder
+ausgelagert werden soll. Für den aktuellen Fall (arbeitsintensiv ist das Vision-LLM, nicht
+Tesseract) ist der Mehraufwand nicht gerechtfertigt.
+
+Falls doch gewünscht: es existieren fertige Images (z. B. `ocrmypdf/api`, `tesseractocr/tesseract`
+mit REST-Schaum). Das bräche allerdings die `pytesseract`-Schnittstelle und würde
+`bbox_ocr.py` umbauen erfordern – kein PoC-Umfang.
+
+### NAS-spezifische Hinweise
+
+- **Ollama auf dem NAS-Host:** `docker-compose.yml` verwendet
+  `OLLAMA_BASE_URL=http://host.docker.internal:11434`. Unter Linux (Portainer/Compose)
+  existiert `host.docker.internal` **nicht automatisch**. Im `backend`- und `worker`-Service
+  ergänzen:
+  ```yaml
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  ```
+  Ohne das Feld endet der OCR-Job in einem Connection-Timeout.
+- **Datenbank:** Die Compose-Datei setzt `SQLITE_PATH=/app/data/rotary_archiv.db` und mounted
+  `${DATA_DIR}/data:/app/data`. SQLite über eine Datei in einem Docker-Volume ist in Ordnung,
+  solange **nur ein Prozess** schreibt (der Worker). Für wachsende Last lohnt der Wechsel
+  auf Postgres (Compose bietet ihn bereits an).
+- **Tesseract-Fonts:** `tesseract-ocr-deu-latf` liefert die lateinische Fraktur-Erkennung –
+  für historische Rotary-Dokumente prüfen, ob das Material Fraktur enthält; falls ja, ist
+  `deu_latf` in der Sprachkette zu berücksichtigen (Reihenfolge beeinflusst Ergebnis).
+- **Arbeitsverzeichnis:** `WORKDIR /app`, `scripts/` wird per `COPY . .` mitkopiert. Der PoC
+  ist damit ohne weitere Anpassung im Container aufrufbar.
+
+---
+
+## 8. Spätere Ausbauschritte (nicht PoC)
+
+1. **CTC-Forced-Alignment:** Wenn Render-and-Compare nicht reicht – erkannten Text mit
+   Zeichenwahrscheinlichkeiten im Bild ausrichten. Benötigt ein Modell mit Zugriff auf die
+   Emissionswahrscheinlichkeiten (Kraken oder vergleichbar). Ermöglicht gezielte Prüfung
+   einzelner Zeichen statt ganzer Blöcke.
+2. **Integration in `bbox_ocr.py`:** Alignment- und Score-Funktionen übernehmen, statt der
+   zeichenweisen `compare_ocr_results()`.
+3. **Review-Oberfläche:** Overlay und Unsicherheitsmarkierungen in die vorhandene
+   BBox-Review einbauen (erst dann Frontend).
+4. **PDF-Export mit Textlayer** über `reportlab` (bereits vorhanden).
