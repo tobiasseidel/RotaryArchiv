@@ -642,6 +642,180 @@ Ausgabe: pro auffälligem Wort beste Kandidatin + Score + Vergleichsbild (`…_c
 - Fehlalarmquote ≤ 20 %,
 - Variante C als Referenz: wenn C alles allein schafft, sparen wir uns A/B.
 
+#### Ergebnis der Abnahme: **nicht erfüllt** (Messung vom 04.10.2026)
+
+**Lauf** (PoC-Stand-alone, kein Frontend, keine Pipeline, keine neuen LLM-Läufe):
+
+```
+python -m scripts.poc_textverify.phase3
+# -> data/poc/textverify/phase3/phase3.json + data/poc/textverify/phase3.html
+```
+
+72 Seiten, 427 Fälle, davon 50 mit gepflanztem Fehler (Seed 7, Rate 0,1) →
+1 156 Streitstellen, davon 544 ohne Streit (gleicher Wortlaut, anders getrennt),
+120 Einheiten ohne eigenes Tesseract-Wort; 140 Boxen ohne jede Streitstelle.
+Margin-Default 0,02 (F1-Bestpunkt), Phase-2-Baseline 0,05 / 0,0 / 0,0.
+
+| Variante | TP | FP | FN | Prec. | Recall | F1 | Fehlalarm | Wort-R | korrigiert |
+|---|---|---|---|---|---|---|---|---|---|
+| Phase 2 | 36 | 139 | 14 | 0,206 | 0,720 | 0,320 | 79,4 % | – | – |
+| A Raster | 29 | 79 | 21 | 0,269 | 0,580 | 0,367 | 73,2 % | 0,415 | 18 (36,0 %) |
+| B Dokument | 29 | 66 | 21 | 0,305 | 0,580 | 0,400 | 69,5 % | 0,415 | 19 (38,0 %) |
+| C Votum | 40 | 79 | 10 | 0,336 | 0,800 | 0,473 | 66,4 % | 0,774 | 35 (70,0 %) |
+
+| Abnahmekriterium | A | B | C (Referenz) |
+|---|---|---|---|
+| ≥ 60 % der Phase-2-Fehler zusätzlich bestätigt | 55,6 % (20/36) ✗ | 55,6 % (20/36) ✗ | 72,2 % (26/36) ✓ |
+| ≥ 60 % messbar korrigiert | 36,0 % ✗ | 38,0 % ✗ | 70,0 % ✓ |
+| Fehlalarmquote ≤ 20 % | 73,2 % ✗ | 69,5 % ✗ | 66,4 % ✗ |
+
+> **Abnahme nicht erfüllt.** C erreicht beide Zahlen der ersten Route – aber mit
+> zwei Dritteln Fehlalarmen. Genau darum ist die dritte Route („wenn C alles
+> allein schafft, sparen wir uns A/B") **nicht** erfüllt: C spart uns A/B erst,
+> wenn es auch praktikabel arbeitet, und 66 % Fehlalarme sind es nicht. Für A
+> und B gilt dasselbe Bild wie in Phase 2: mehr Treffer pro Markierung, aber
+> dieselbe Fehlalarmlast.
+
+**Kein Margin rettet A/B.** Sweep über die gespeicherten Datensätze (Variante B):
+
+| Margin | TP | FP | Fehlalarm | bestätigt | korrigiert |
+|---|---|---|---|---|---|
+| 0,02 | 29 | 66 | 69,5 % | 55,6 % | 38,0 % |
+| 0,05 | 27 | 58 | 68,2 % | 52,8 % | 36,0 % |
+| 0,10 | 21 | 46 | 68,7 % | 44,4 % | 30,0 % |
+| 0,20 | 13 | 22 | 62,9 % | 33,3 % | 20,0 % |
+| 0,50 | 9 | 14 | 60,9 % | 25,0 % | 14,0 % |
+| 0,90 | 6 | 2 | 25,0 % | 16,7 % | 10,0 % |
+| 0,92 | 4 | 1 | **20,0 %** | 11,1 % | 8,0 % |
+
+Der beste Punkt ≤ 20 % findet `recommend` bei `--margin 0.92`
+(Precision 0,800, Recall 0,080, F1 0,145, Wort-R 0,075, vier Korrekturen –
+die Stellen darüber liegen bei 0 % Fehlalarm, finden aber nur noch 6 % der
+Fehler). Route (ii) wäre damit *technisch* erfüllt – an einem Betriebspunkt,
+an dem nur noch jeder zwölfte Fehler gefunden wird. Die Abnahme führen wir am
+F1-Bestpunkt 0,02; sie gilt als **nicht erfüllt**, und der Sweep steht als
+Beleg, dass zwischen beiden Lesarten kein brauchbarer Punkt liegt.
+
+**Die zwei strukturellen Ursachen**
+
+1. **Duplikate sind für A/B nicht entscheidbar.** 12 der 36 Phase-2-Markierungen
+   sind `dup_word` (die Übersicht nennt zusätzlich 11 `drop_word`, 8
+   `transpose`, 5 `substitute`). Bei einer EXTRA-Einheit hat nur die Kandidatin
+   das Wort – A und B vergleichen Striche gegen eine zweite Lesung und können
+   „steht dort kein Wort" nicht beweisen (`run_glyph` → Enthaltung, nur C
+   stimmt ab). Deckel für A/B: 24/36 = 66,7 %; tatsächlich holen beide 20/36,
+   davon 18 der 24 entscheidbaren (75 %).
+2. **Kein Margin trennt Signal und Rauschen** – dieselbe Diagnose wie in
+   Phase 2. Die 85 falschen Mismatch-Einheiten von B haben eine mediane
+   Abweichung von Δ 0,09, 43 davon liegen ≤ 0,09; echte Treffer liegen in
+   derselben Größenordnung (S303/B5828: Δ 0,014 und damit knapp daneben).
+   Ein Unterschied von 0,02 ist keine Aussage über die Schrift.
+
+**Die sechs verbleibenden entscheidbaren Fehler** (Variante B; die Zeilen dazu
+stehen in `phase3.html`, die Vergleichsbilder unter `phase3/img/` als
+`<seite>_<box>_<variante>_<einheitenindex>_cmp.png`):
+
+| Seite/Box | Art | Streitstelle | Grund |
+|---|---|---|---|
+| S299/B5763 | substitute | `rotary` → `rotarv` | Enthaltung „keine vergleichbare Streitstelle" |
+| S303/B5828 | transpose | `jahrgang` → `jahrgagn` | Δ 0,014, knapp unter der Margin 0,02 |
+| S707/B11532 | substitute | `tüste` → `göstw` | Δ −0,045 – die Messung stimmt der falschen Lesart zu |
+| S731/B11841 | drop_word | `zusammenkünfte` | Tesserat liest den Zeilenumbruch als `Zusammen-` + `künfte`; kein einziges Wort trägt das Token |
+| S885/B13229 | drop_word | `prag` | Streitstelle am Boxrand → „Kandidatin deckt diesen Ausschnitt nicht ab" |
+| S885/B13238 | transpose | `ausgeschideene` | Alignment bricht auf (`ausgeschiedene` → `b`, Länge 14 gegen 1); die eigentliche Tauschstelle wird zur EXTRA-Einheit und fällt damit unter Ursache 1 |
+
+**Fehlalarm-Familien** (B: 66 Boxen mit 124 markierten Einheiten – 85 `mismatch`,
+39 `missing`, 0 `extra`):
+
+- **Tintenprobe bei `missing` (39 Einheiten, Δ 0,13–0,93).** Die Kandidatin
+  kennt das Wort nicht, das Tesserat liest; die Prüffrage „steht dort überhaupt
+  Text mit Schriftköpfen?" wird fast immer mit Ja beantwortet, obwohl es um
+  ein anderes Wort geht – Tesserat-Lesefehler und Randabschnitte. Beispiele:
+  S119/B1207 (10 Einheiten, u. a. `kererute`, `toraussiohtiicher`, Δ 0,16–0,78),
+  S14/B17 (`42`, Δ 0,78), S29/B105726 (`etc`, Δ 0,93).
+- **Verwechslbare Zeichen bei gleicher Länge (43 von 85 mit Δ ≤ 0,09).**
+  S23/B88 `des` → `die` (Δ 0,084), S19/B59 `pro` → `pre` (Δ 0,026) und
+  `n` → `u` (Δ 0,093), S19/B53 `tehlten` → `fehlten` (Δ 0,073): die
+  Spaltenmessung entscheidet hier im Rauschen und stimmt dann für die
+  Tesserat-Lesung, obwohl die Kandidatin die richtige ist.
+- **ß/ss und Längenvarianten.** S23/B88 `grosser` → `großer` (Δ 0,151),
+  `ausserordentlich` → `außerordentlich` (Δ 0,139), S14/B14 `postscheck` →
+  `postcheck` (Δ 0,140): das Zellenraster wird aus der Zeichenzahl des
+  Tesserat-Wortes gebaut; weicht die Kandidatin in der Länge ab, bekommt sie
+  eine naive Teilung des Strichbereichs und verliert strukturell, nicht wegen
+  der Schrift.
+
+**Gemessen, nicht umgesetzt** – zwei naheliegende Regeln, beide mit derselben
+Frage geprüft: was passiert mit den Kennzahlen, wenn wir sie anwenden? (Zählung
+über alle markierten Einheiten, Margin 0,02.)
+
+| Regel | Wirkung auf Einheiten (A / B) | Wirkung auf Boxen (B) |
+|---|---|---|
+| Verwirr-Variante gewinnt → Enthaltung | −42 / −25 Fehlalarme, −3 echte je Variante | Fehlalarm 69,5 → 67,1 %, bestätigt 55,6 → 52,8 % |
+| Tintenprobe nur bei MATCH-Nachbarn beidseits | −43 Fehlalarme (A und B), −2 echte | Fehlalarm 69,5 → 69,0 %, bestätigt 55,6 → 47,2 % |
+| beide zusammen | −85 / −68 Fehlalarme, −5 echte je Variante | Fehlalarm 69,5 → 64,8 %, bestätigt 55,6 → 44,4 % |
+
+Die zweite Regel packt die Tintenprobe-Einheiten zielgenau an (43 der 140
+falschen Einheiten von B), tötet dabei aber auch Boxen, in denen nur diese
+Einheit stand – und verschiebt die Fehlalarmquote kaum, weil die verbleibenden
+Fehlalarme aus anderen Familien kommen. Zusammen kosten beide Regeln über ein
+Drittel der Bestätigung und bringen die Fehlalarmquote weiterhin nicht in die
+Nähe von 20 %. Route (ii) bleibt auch damit unerreichbar, also bleiben sie
+ungesetzt – die Zahlen stehen hier, damit die Entscheidung nicht neu
+ausgehebelt werden muss.
+
+**Was in Phase 3 repariert wurde** (Fähigkeiten, kein Regeltuning):
+
+- **Tinten-Skalafix:** `words.json`-Konfidenzen stehen auf 0…1; `conf/100`
+  hätte `delta` auf höchstens 0,01 gedrückt und die Tintenprobe still auf
+  „nie" gestellt (`test_konfidenz_traegt_die_margin`).
+- **Wortboxen mit mehreren Tokens:** `glyphmatch.token_span` schneidet den
+  Bereich des streitigen Tokens aus der Wortbox (`E.JAHRGANG` → `jahrgang`,
+  `RC.St.Moritz,` → `st`, `20.12.1998` → `12`), `word_for` darf solche Boxen
+  liefern. Vorher blieb jede Streitstelle in geteilten Wörtern unentscheidbar:
+  Einheiten ohne eigenes Tesseract-Wort 183 → 120, A/B von 24/27 auf 29 TP,
+  Bestätigung 44,4 %/52,8 % → 55,6 %.
+- **Überspring-Regeln** in `dispute_note`: „andere Segmentierung" (Mehr als
+  ein Zeichen Unterschied ist Teil gegen Ganzes), „Kandidatin schreibt … in
+  einem Wort mit", „Kandidatin kennt … an anderer Stelle", „Kandidatin deckt
+  diesen Ausschnitt nicht ab" (Boxrand) und „Tesserat kennt das Wort in
+  gleicher Zahl" – sie verhindern, dass Stellen bewertet werden, über die nie
+  gestritten wurde. A/B enthält sich bei 161 Einheiten mit „keine
+  vergleichbare Streitstelle" – nur 5 davon waren echte Fehler
+  (S249/B5062, S283/B5552, S299/B5763, S299/B5772, S842/B12750), die Enthaltung
+  trifft also überwiegend Rauschen.
+
+#### Sichtprüfung: `phase3.html`
+
+Zahlen sagen nicht, ob eine Markierung **berechtigt** ist – dafür braucht man
+das Bild daneben. Der Report ist ein Index mit vier Tabellen:
+
+```
+python -m scripts.poc_textverify.phase3          # Report + Bilder
+python -m scripts.poc_textverify.phase3 --no-images   # nur Zahlen
+```
+
+- **Kennzahlen** – TP/FP/FN, Precision, Recall, F1, Fehlalarm, Wort-R und
+  Korrekturen je Variante gegen Phase 2;
+- **Abnahme gegen Phase 2** – je Variante: gepflanzte Fehler, wie viele davon
+  Phase 2 fand, wie viele die Variante nennt, Bestätigungsquote, geschlossene
+  Lücken und Korrekturquote (das Urteil je Route druckt `print_summary` auf die
+  Konsole);
+- **Margin-Sweep** – jede geprüfte Margin mit denselben Kennzahlen;
+- **Markierte Streitstellen** – alle Einheiten, die bei der eingestellten
+  Margin ein Flag setzen, *auch die Fehlalarme* (die sind für die Beurteilung
+  die interessanteren): Seite, Box, Art, Variante, Kandidatin, Tesserat,
+  Gewinner, Δ, ob es ein Fehler oder ein Fehlalarm ist, und das Vergleichsbild
+  (Druck links, daneben beide Lesarten auf die Druckgeometrie gelegt – grün =
+  Gewinner, rot = zu prüfende Lesart).
+
+Erste Auswahl für die Sichtung: die sechs verbleibenden Fehler der Tabelle
+oben sowie die drei Fehlalarm-Beispiele S119/B1207, S23/B88 und S14/B14.
+Der Grund für jede Enthaltung steht je Einheit in `phase3/phase3.json` unter
+`records[*].methods.<variante>.reason` (z. B. „Tesserat liest dieses Wort
+nicht" für alle 166 EXTRA-Einheiten, „keine vergleichbare Streitstelle" für
+161).
+
 ### Phase 4 – Overlay & Lesbarkeit *(1–2 Tage)*
 
 **Aufgaben**
@@ -751,6 +925,17 @@ Phase 0 ──► Phase 1 ──► Phase 2 ──┬──► Phase 3 ──►
 - **Synthetische Fixtures:** mit PIL bekannten Text rendern → Alignment, Glyphenmatch und
   Overlay sind ohne DB und ohne Tesseract-Fehlerfälle deterministisch testbar
   (`tests/test_poc/`).
+- **Phase 3:**
+  - `tests/test_poc/test_glyphmatch.py` (43 Tests) – Zellenbau aus den
+    Spaltenläufen, Fensterwahl bei nachbarnübergreifenden Boxen, Seitenvorlagen
+    mit zu wenigen Belegen, Verwirr-Varianten und der Token-Bereich
+    (`token_span`) für Wortboxen mit mehreren Tokens;
+  - `tests/test_poc/test_phase3.py` (34 Tests) – Wortsuche, Überspring-Regeln,
+    Tintenprobe, Entscheidung und Abstention, Fallmetriken, Margin-Empfehlung.
+    Die Tintenprobe rendert ihre Fixtures selbst; fehlt auf der Maschine eine
+    Monospace-Schrift, überspringt sie diese Tests (`HAS_FONT`).
+  - Zusammen 267 Tests in `tests/test_poc/`, alle ohne DB, ohne Netz und ohne
+    Tesseract-Binär (`python -m pytest -o addopts="" tests/test_poc`).
 - **Tesseract-Integrationstest** mit einem kleinen, versionierten Bild.
 - **Ground-Truth-Abgleich** (`metrics.py`) läuft als Skript, nicht als Unit-Test
   (benötigt das Tesseract-Binär und den Datensatz).
