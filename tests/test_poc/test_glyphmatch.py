@@ -397,3 +397,71 @@ class TestSeitenvorlagen:
     def test_zu_wenige_belege_ergeben_keine_vorlage(self):
         samples = {"C": [(gm.render_glyph("C", 24), 16)]}
         assert gm.template_glyph(samples["C"], 16) is None
+
+
+class FakeLeer:
+    """Vorlagensource ohne Vorlagen -- jedes Zeichen fehlt."""
+
+    @staticmethod
+    def get(ch: str):
+        return None
+
+
+class TestVergleichsbild:
+    """Das Bild der Sichtpruefung: Umgebung statt Wortinsel, heller Grund."""
+
+    @staticmethod
+    def seite() -> tuple[Image.Image, dict]:
+        """Weisse Seite, Wort in der Mitte, Nachbarn links und rechts."""
+        image = Image.new("L", (300, 60), 255)
+        draw = ImageDraw.Draw(image)
+        for x in range(10, 60):
+            draw.line([(x, 20), (x, 45)], fill=0)
+        for x in range(200, 260):
+            draw.line([(x, 20), (x, 45)], fill=0)
+        laid = gm.layout_text(
+            "CLUB", rect=[0, 0, 80, 40], span=(0, 4), n_print=4, size=24
+        )
+        image.paste(laid.point(lambda value: 255 - value), (110, 10))
+        return image, {"text": "CLUB", "box": [110, 10, 190, 50]}
+
+    def test_panels_zeigen_die_umgebung(self):
+        """Nicht nur das gemessene Wort: Nachbarn bleiben sichtbar."""
+        image, word = self.seite()
+        bild = gm.comparison_image(
+            image,
+            word,
+            texts=["CLUB"],
+            scores={"CLUB": 0.9},
+            source=gm.GlyphSource(size=24),
+        )
+        assert bild.width > 3 * 80, "Ausschnitt muesste ueber das Wort hinausgehen"
+
+    def test_lesarten_sind_kein_negativ(self):
+        """Grund hell, Striche dunkel -- sonst wird's zum Negativ."""
+        image, word = self.seite()
+        bild = gm.comparison_image(
+            image,
+            word,
+            texts=["CLVB"],
+            scores={"CLVB": 0.3},
+            source=gm.GlyphSource(size=24),
+        )
+        panel = bild.crop((bild.width - 120, 0, bild.width, 20)).convert("L")
+        werte = sorted(panel.getdata())
+        assert werte[len(werte) // 2] > 128, "Grund muss hell sein"
+
+    def test_ohne_vorlage_wird_hingewiesen(self):
+        """Zeichen ohne Vorlage erzeugen im Bild eine Lucke -- die steht dabei."""
+        assert gm.missing_glyphs("rotarv", FakeLeer()) == "rotav"
+        assert gm.missing_glyphs("club", FakeLeer()) == "club"
+        assert gm.missing_glyphs("", FakeLeer()) == ""
+
+    def test_vorhandene_zeichen_fehlen_nicht(self):
+        assert gm.missing_glyphs("club", gm.GlyphSource(size=24)) == ""
+
+    def test_doppelte_zeichen_stehen_einmal(self):
+        assert gm.missing_glyphs("aabb", FakeLeer()) == "ab"
+
+    def test_leerzeichen_zaehlen_nicht(self):
+        assert gm.missing_glyphs(" ", FakeLeer()) == ""

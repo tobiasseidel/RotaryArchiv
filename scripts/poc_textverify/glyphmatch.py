@@ -1025,6 +1025,22 @@ def layout_text(
     return out
 
 
+#: Anteil der Umgebung, den das Vergleichsbild um das gemessene Wort mitzeigt.
+CONTEXT_SHARE = 0.4
+
+
+def missing_glyphs(text: str, source: GlyphSource) -> str:
+    """Zeichen ohne Vorlage, in erster Nennung.
+
+    Solche Zeichen werden in :func:`layout_text` weggelassen -- im Bild
+    entsteht also eine Lucke, die wie ein Lesefehler aussieht. Damit sie
+    nicht falsch gelesen wird, steht sie als Hinweis unter dem Panel.
+    """
+    return "".join(
+        dict.fromkeys(ch for ch in text if ch.strip() and source.get(ch) is None)
+    )
+
+
 def comparison_image(
     image: Image.Image,
     word: dict,
@@ -1037,7 +1053,18 @@ def comparison_image(
     flag: bool = False,
     title: str = "",
 ) -> Image.Image:
-    """Vergleichsbild: Druck links, daneben jede Lesart auf die Druckgeometrie.
+    """Vergleichsbild: Ausschnitt mit Umgebung, Druck links, daneben die Lesarten.
+
+    Zwei Dinge haengen an der Darstellung, die sonst missverstanden werden:
+
+    1. **Umgebung.** Wortboxen schneiden Schrift oft ab (der erste Buchstabe
+       fehlt, weil die Box mittendrin beginnt). Ohne die Nachbarschaft laesst
+       sich so eine Stelle nicht beurteilen -- deshalb ist links und rechts
+       Kontext zu sehen, das gemessene Wort ist als Rahmen markiert.
+    2. **Heller Grund.** :func:`layout_text` liefert eine Strichmaske
+       (Tinte = 255 auf Schwarz). Unveraendert waere sie ein Negativ --
+       weiße Buchstaben auf schwarz. Hier wird sie als Strich auf die
+       abgehellte Seite gelegt, also genau so gelesen wie das Original.
 
     Args:
         image: Seitenbild in Graustufen.
@@ -1059,26 +1086,60 @@ def comparison_image(
     rect = list(rect) if rect else (ink_rect(image, box) or [0, 0, 1, 1])
     printed = (word.get("text") or "").strip()
     span = core_span(printed) or (0, max(1, len(printed)))
-    gap, label_h = 6, 30
+    gap, label_h = 6, 44
 
-    crop = image.crop(
-        (rect[0], rect[1], rect[0] + round(rect[2]), rect[1] + round(rect[3]))
-    ).convert("RGB")
-    panels: list[tuple[str, Image.Image]] = [("Druck", crop)]
+    # Ausschnitt mit Umgebung: das gemessene Wort sitzt mittig, ringsherum
+    # bleibt genug Nachbarschaft, um die Stelle im Zusammenhang zu lesen.
+    pad_x = max(6, round(rect[2] * CONTEXT_SHARE))
+    pad_y = max(4, round(rect[3] * CONTEXT_SHARE))
+    x0 = max(0, round(rect[0]) - pad_x)
+    y0 = max(0, round(rect[1]) - pad_y)
+    x1 = min(image.width, round(rect[0] + rect[2]) + pad_x)
+    y1 = min(image.height, round(rect[1] + rect[3]) + pad_y)
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        x0, y0 = 0, 0
+        x1, y1 = max(4, image.width), max(4, image.height)
+    offset = (round(rect[0]) - x0, round(rect[1]) - y0)
+    crop = image.crop((x0, y0, x1, y1))
+
+    def framed(panel: Image.Image, color: tuple[int, int, int]) -> Image.Image:
+        """Gemessener Wortbereich als dünner Rahmen auf dem Ausschnitt."""
+        rgb = panel.convert("RGB")
+        ImageDraw.Draw(rgb).rectangle(
+            [
+                offset[0] - 1,
+                offset[1] - 1,
+                offset[0] + round(rect[2]),
+                offset[1] + round(rect[3]),
+            ],
+            outline=color,
+            width=1,
+        )
+        return rgb
+
+    panels: list[tuple[str, Image.Image, str]] = [
+        ("Druck", framed(crop, (140, 140, 140)), "")
+    ]
+    white = Image.new("L", crop.size, 255)
     for text in texts:
         laid = layout_text(
             text, rect=rect, span=span, n_print=len(printed), source=source
         )
-        panels.append((text, laid.convert("RGB")))
+        # Abgehelltes Original, darauf die Lesart als Strich -- dieselbe
+        # Leserichtung wie links, die Nachbarschaft bleibt sichtbar.
+        panel = Image.blend(crop.convert("L"), white, 0.55)
+        panel.paste(0, box=(offset[0], offset[1]), mask=laid)
+        ohne = missing_glyphs(text, source)
+        panels.append((text, framed(panel, (0, 0, 0)), ohne))
 
-    width = sum(p.width for _, p in panels) + gap * (len(panels) - 1)
+    width = sum(p.width for _, p, _ in panels) + gap * (len(panels) - 1)
     height = crop.height + label_h + 14
     out = Image.new("RGB", (max(width, 160), height), (252, 252, 252))
     draw = ImageDraw.Draw(out)
     font = ImageFont.load_default()
 
     x = 0
-    for label, panel in panels:
+    for label, panel, ohne in panels:
         out.paste(panel, (x, 0))
         color = (200, 200, 200)
         if best is not None and label == best:
@@ -1096,6 +1157,13 @@ def comparison_image(
             font=font,
             fill=(90, 90, 90),
         )
+        if ohne:
+            draw.text(
+                (x + 2, panel.height + 28),
+                f"ohne Vorlage: {ohne}",
+                font=font,
+                fill=(170, 60, 40),
+            )
         x += panel.width + gap
     draw.text((2, crop.height + label_h), title[:140], font=font, fill=(20, 20, 20))
     return out

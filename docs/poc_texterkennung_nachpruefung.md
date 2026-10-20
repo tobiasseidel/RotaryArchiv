@@ -663,6 +663,12 @@ Margin-Default 0,02 (F1-Bestpunkt), Phase-2-Baseline 0,05 / 0,0 / 0,0.
 | B Dokument | 29 | 66 | 21 | 0,305 | 0,580 | 0,400 | 69,5 % | 0,415 | 19 (38,0 %) |
 | C Votum | 40 | 79 | 10 | 0,336 | 0,800 | 0,473 | 66,4 % | 0,774 | 35 (70,0 %) |
 
+> **Zwei Ebenen, zwei Zahlen.** `korrigiert` in dieser Tabelle zählt **Boxen**
+> (18 / 19 / 35 von 50 gepflanzten Fehlern) und ist die Zahl der Abnahme.
+> Die Konsole druckt mit `Korr.E` dieselbe Größe auf **Einheitenebene** – bei C
+> 41 statt 35, weil C in einer Box mehrere Streitstellen zugleich trifft. Für A
+> und B fallen beide Zahlen zusammen (18 / 19).
+
 | Abnahmekriterium | A | B | C (Referenz) |
 |---|---|---|---|
 | ≥ 60 % der Phase-2-Fehler zusätzlich bestätigt | 55,6 % (20/36) ✗ | 55,6 % (20/36) ✗ | 72,2 % (26/36) ✓ |
@@ -805,9 +811,22 @@ python -m scripts.poc_textverify.phase3 --no-images   # nur Zahlen
 - **Markierte Streitstellen** – alle Einheiten, die bei der eingestellten
   Margin ein Flag setzen, *auch die Fehlalarme* (die sind für die Beurteilung
   die interessanteren): Seite, Box, Art, Variante, Kandidatin, Tesserat,
-  Gewinner, Δ, ob es ein Fehler oder ein Fehlalarm ist, und das Vergleichsbild
-  (Druck links, daneben beide Lesarten auf die Druckgeometrie gelegt – grün =
-  Gewinner, rot = zu prüfende Lesart).
+  **Kontext** (die ganze Box aus der Kandidatin mit hervorgehobenem Wort),
+  Gewinner, Δ, ob es ein Fehler oder ein Fehlalarm ist, und das Vergleichsbild.
+  Das Bild zeigt einen **Ausschnitt mit Umgebung** – links der Druck, daneben
+  die Lesart auf die Druckgeometrie gelegt (grün = Gewinner, rot = zu prüfende
+  Lesart), der gemessene Bereich ist als Rahmen markiert. Der Grund ist hell,
+  nicht negativ; Zeichen, für die es keine Vorlage gibt und die im Panel
+  daher fehlen, stehen als Hinweis unter dem Panel.
+
+  Warum diese drei Baustellen so gebaut sind (Rückmeldung aus der ersten
+  Sichtprüfung): Wortboxen schneiden Schrift häufig ab („das *s* oder *w*
+  ist links abgeschnitten") – ohne Nachbarschaft ist so eine Stelle nicht
+  zu beurteilen; die Lesart-Masken kamen als Negativ („weiße Buchstaben auf
+  schwarz") und bei fehlenden Stempeln leer („nur Teile vom Original ohne
+  Buchstaben drüber") – beides ist an der Darstellung gelegt und an der
+  Messung nicht beteiligt; und isolierte Wortfotos verleiten zu Fehlurteilen
+  – deshalb steht die Fundstelle im Kontext der Box.
 
 Erste Auswahl für die Sichtung: die sechs verbleibenden Fehler der Tabelle
 oben sowie die drei Fehlalarm-Beispiele S119/B1207, S23/B88 und S14/B14.
@@ -815,6 +834,64 @@ Der Grund für jede Enthaltung steht je Einheit in `phase3/phase3.json` unter
 `records[*].methods.<variante>.reason` (z. B. „Tesserat liest dieses Wort
 nicht" für alle 166 EXTRA-Einheiten, „keine vergleichbare Streitstelle" für
 161).
+
+#### Erste Sichtprüfung: die Etiketten selbst sind angreifbar
+
+Sechs markierte Stellen wurden am Papier geprüft – und in **fünf von sechs**
+wich die Ground Truth (PDF-Textlayer) von dem ab, was gedruckt steht
+(Rückmeldung vom 20.10.2026):
+
+| Stelle | GT (Textlayer) | gedruckt | Urteil |
+|---|---|---|---|
+| S23/B88 – `großer` | `großer` | `grosser` | GT falsch → **echter Fund** |
+| S23/B88 – `die` | `die` | `des` | GT falsch → **echter Fund** |
+| S14/B14 – `postcheck` | `postcheck` | `Postscheck` | GT falsch → **echter Fund** |
+| S29/B105726 – fehlt `etc` | kein `etc` | `etc.` vorhanden | GT unvollständig → **echter Fund** |
+| S14/B17 – fehlt `42` | `312` | „3 1/2" | GT *und* Tesserat falsch |
+| S14/B14 – `für` | `für` | `für` | GT richtig → **echter Fehlalarm** |
+
+Der Textlayer schreibt `grosser` als `großer`, `Postscheck` als `postcheck`,
+lässt ein `etc.` weg und liest „3 1/2" als `312`. Wo ein Plausibilitätsprüfer
+auf Papier gegen den Textlayer geht, gewinnt das Papier – die Marke
+„Fehlalarm" trifft dann die Variante zu Unrecht: sie hat eine Abweichung
+gefunden, die real ist.
+
+**Aber:** die sechs Stellen sind keine Zufallsstichprobe, sondern handverlesen.
+Herausgezogen sind sie als Beispiele der Fehlalarm-Familien – daraus lässt
+sich keine Quote ableiten, nur die Aussage, dass die Etiketten fehlbar sind
+und die gemessene Fehlalarmquote deshalb eine **Obergrenze** ist, kein
+Ist-Zustand. Der belastbare Wert kommt aus der Zufallsstichprobe unten.
+
+#### Stichproben-Bogen: `stichprobe.html`
+
+Damit aus der Anekdote eine Zahl wird, zieht der Lauf eine Zufallsstichprobe
+aus allen markierten Einheiten – mit fester Quelle, also nachrechenbar:
+
+```
+python -m scripts.poc_textverify.phase3 --sample 40 --sample-fp
+# -> data/poc/textverify/stichprobe.html
+```
+
+- `--sample N` – wie viele Einheiten gezogen werden (`0` = alle markierten);
+- `--sample-fp` – **nur** Boxen, die als sauber gelten (Label 0) – das ist die
+  Menge, aus der die Fehlalarmquote stammt;
+- `--sample-method A|B` – aus welcher Variante gezogen wird (Default B);
+- `--sample-seed N` – die Zufallsquelle (Default 7).
+
+Pro Zeile: Fundstelle, Art, Etikett („Fehlalarm (laut Etikett)"), **eine**
+Kontextspalte mit der ganzen Box und dem zu beurteilenden Wort hervorgehoben
+(die Kandidatin, sonst die Tesserat-Lesung), Kandidatin, Tesserat, GT, das
+Vergleichsbild und drei Kästchen (stimmt / falsch / unklar). Eine Zaehlleiste am Kopf rechnet
+mit: `falsch / (stimmt + falsch)` ist die **korrigierte Fehlalarmquote**,
+`s` die Quote der Stellen, an denen der Textlayer vom Papier abweicht.
+Nichts wird gespeichert und nichts gesendet – die Datei ist eine Helferdatei
+wie die Vergleichsbilder.
+
+Die GT-Spalte unterscheidet dabei, was sie weiß: bei `missing`-Einheiten ohne
+gepflanzten Fehler ist `gt_token` im JSON die Tesserat-Lesung und **keine**
+GT-Aussage (`gt_hint` schreibt dort „nicht in der GT"), bei EXTRA „auch in
+der GT". Eine Marke, die als GT belegt gilt, ohne belegt zu sein, wäre im
+Sichtprüfer die schlimmste denkbare Falle.
 
 ### Phase 4 – Overlay & Lesbarkeit *(1–2 Tage)*
 

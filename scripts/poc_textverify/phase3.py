@@ -52,6 +52,7 @@ import argparse
 import contextlib
 import html
 import json
+import random
 import time
 from collections import Counter
 from collections.abc import Sequence
@@ -677,6 +678,23 @@ def corrects(record: dict, *, method: str, margin: float) -> bool:
     return result.get("best") is not None and result.get("best") == unit["gt_token"]
 
 
+def gt_hint(unit: dict) -> str:
+    """Was die Ground Truth an dieser Stelle sagt -- zur Anzeige, nicht zur Metrik.
+
+    ``gt_token`` ist das Etikett der Metrik und faellt bei ``missing`` auf die
+    Tesserat-Lesung zurueck (Zeile: ``unit["gt_token"] = field.tess``). Solange
+    die Einheit tatsaechlich falsch ist, ist das auch der GT-Wortlaut. Ist sie
+    aber unbeanstandet, steht dort eine Lesung, die in der GT gar nicht
+    vorkommt -- als Spalte ``GT`` waere das eine Behauptung, die niemand
+    geprueft hat. Deshalb wird hier unterschieden.
+    """
+    if unit["kind"] == MISSING:
+        return unit["gt_token"] if unit["wrong"] else "nicht in der GT"
+    if unit["kind"] == EXTRA:
+        return "in der GT nicht vorhanden" if unit["wrong"] else "auch in der GT"
+    return unit["gt_token"] if unit["gt_token"] is not None else "nicht zuordenbar"
+
+
 def unit_metrics(records: Sequence[dict], *, method: str, margin: float) -> dict:
     """Kennzahlen je Streitstelle, also auf Wortniveau statt Boxniveau."""
     tp = fp = fn = tn = decided = wrong = fixed = 0
@@ -873,12 +891,22 @@ def write_comparison(
             title=title,
         )
     elif record["unit"]["kind"] == MISSING and word is not None:
+        rect = result.get("rect")
+        height = round((rect or [0, 0, 0, 10])[3]) or 10
+        # Die Lesart von Tesseract wird mitgezeigt, sonst steht da nur ein
+        # Ausschnitt ohne Fragezeichen: zu beurteilen ist, ob an der
+        # markierten Stelle wirklich ein Wort steht.
         picture = gm.comparison_image(
             image,
             word,
-            texts=[],
-            scores={},
-            source=gm.GlyphSource(size=None),
+            texts=[record["unit"]["tess"]],
+            scores=result.get("scores") or {},
+            source=gm.GlyphSource(
+                size=result.get("size") or max(6, height),
+                templates=templates,
+                anchor=round((rect or [0, 0, 0, 0])[2]) or 1,
+            ),
+            rect=rect,
             best=None,
             flag=False,
             title=f"{title} / Wort {record['unit']['tess']!r} fehlt im Kandidaten",
@@ -963,6 +991,7 @@ def evaluate(
                 "label": case.label,
                 "case_kind": case.kind,
                 "phase2": 1 if phase2_flag(case) else 0,
+                "box_text": case.llm_text,
                 "unit": {
                     k: unit[k]
                     for k in (
@@ -1043,6 +1072,175 @@ def _metric_row(label: str, row: dict) -> str:
     )
 
 
+def context_html(box_text: str, token: str) -> str:
+    """Boxtext mit markiertem Wort -- die Fundstelle im Zusammenhang.
+
+    Der Sichtpruefer beurteilt eine Stelle besser im Satz als als Wortinsel
+    (Rueckmeldung Sichtpruefung): drum steht hier die ganze Box und das
+    zu beurteilende Wort ist darin hervorgehoben.
+    """
+    if not box_text:
+        return "<span class='muted'>leer</span>"
+    if not token or token not in box_text:
+        return esc(box_text)
+    head, _, tail = box_text.partition(token)
+    return f"{esc(head)}<mark>{esc(token)}</mark>{esc(tail)}"
+
+
+def sample_flagged(
+    records: Sequence[dict],
+    *,
+    method: str,
+    margin: float,
+    n: int,
+    seed: int = 7,
+    only_fp: bool = False,
+) -> list[dict]:
+    """Zufallsstichprobe markierter Einheiten fuer die Sichtpruefung.
+
+    Die Kennzahlen zaehlen gegen die Ground Truth aus dem PDF-Textlayer.
+    Ob diese mit dem Scan uebereinstimmt, kann nur ein Mensch am Bild
+    entscheiden -- und zwar an einer Zufallsstichprobe, nicht an den
+    Stellen, die im Text besonders auffaellen. Deshalb wird aus allen
+    markierten Einheiten mit fester Quelle zufaellig gezogen: dieselbe
+    Einstellung, dieselbe Auswahl, jedes Mal.
+
+    Args:
+        records: Saetze aus ``phase3.json``.
+        method: Variante, deren Markierungen gezogen werden.
+        margin: eingestellte Margin.
+        n: Hoechstzahl der Stichprobe (weniger, wenn weniger markiert ist).
+        seed: Zufallsquelle -- fest, damit die Stichprobe nachrechenbar ist.
+        only_fp: ``True`` = nur Boxen, die als sauber gelten (label 0) --
+            aus denen besteht die Fehlalarmquote, um die es geht.
+    """
+    flagged = [
+        record
+        for record in records
+        if unit_flagged(record["methods"][method], margin)
+        and not (only_fp and record["label"])
+    ]
+    rng = random.Random(seed)
+    picks = rng.sample(flagged, min(n, len(flagged)))
+    return sorted(picks, key=lambda r: (r["page"], r["bbox_id"], r["i"]))
+
+
+def render_sample(
+    *,
+    records: Sequence[dict],
+    method: str,
+    margin: float,
+    seed: int,
+    n: int,
+    only_fp: bool = False,
+) -> str:
+    """Bogen fuer die Sichtpruefung: eine Stichprobenzeile je Fundstelle.
+
+    Die Zustaende stehen im Browser, das Ergebnis traegt der Mensch in die
+    Runde -- das Gegenzaehlen uebernimmt die kleine Zaehlleiste am Kopf.
+    Es wird nichts gespeichert und nichts gesendet; die Datei ist eine
+    Helferdatei wie die Vergleichsbilder, kein Frontend.
+    """
+    picks = sample_flagged(
+        records,
+        method=method,
+        margin=margin,
+        n=n or len(records),
+        seed=seed,
+        only_fp=only_fp,
+    )
+    rows: list[str] = []
+    for number, record in enumerate(picks, 1):
+        unit = record["unit"]
+        kind = {"mismatch": "Zeichen", "missing": "fehlt", "extra": "zu oft"}.get(
+            unit["kind"], unit["kind"]
+        )
+        image = record["images"].get(method) or ""
+        picture = (
+            f"<a href='{esc(image)}'><img class='cmp' src='{esc(image)}' "
+            f"loading='lazy' alt='Vergleichsbild'></a>"
+            if image
+            else "<span class='muted'>kein Bild</span>"
+        )
+        art = (
+            "Fehlalarm (laut Etikett)" if not record["label"] else "gepflanzter Fehler"
+        )
+        # Ein Kontext reicht: hervorgehoben steht, was zu beurteilen ist --
+        # bei Zeichenstreit die Kandidatin, bei fehlendem Wort die Lesung,
+        # die Tesserat an die Stelle setzt.
+        suchwort = unit["candidate"] or unit["tess"] or ""
+        rows.append(
+            f"<tr data-nr='{number}'><td class='nr'>{number}</td>"
+            f"<td>{record['page']} / {record['bbox_id']}</td>"
+            f"<td>{esc(kind)}</td><td class='muted'>{esc(art)}</td>"
+            f"<td class='ctx'>{context_html(record.get('box_text', ''), suchwort)}</td>"
+            f"<td><code>{esc(unit['candidate'])}</code></td>"
+            f"<td><code>{esc(unit['tess'])}</code></td>"
+            f"<td><code>{esc(gt_hint(unit))}</code></td>"
+            f"<td>{picture}</td>"
+            f"<td class='urteil'><label><input type='radio' name='u{number}' "
+            f"value='stimmt'> stimmt</label>"
+            f"<label><input type='radio' name='u{number}' value='falsch'> "
+            f"falsch</label>"
+            f"<label><input type='radio' name='u{number}' value='unklar'> "
+            f"unklar</label></td></tr>"
+        )
+    return "".join(
+        [
+            "<!doctype html><html lang='de'><head><meta charset='utf-8'>",
+            f"<title>Stichprobe {esc(method)} / Margin {margin:g}</title>",
+            "<style>",
+            "body{font:14px/1.45 system-ui,sans-serif;margin:2rem auto;max-width:1240px;"
+            "color:#1b1b1b;padding:0 1rem}",
+            "table{border-collapse:collapse;margin:1rem 0;width:100%}",
+            "th,td{border:1px solid #d5d5d5;padding:.3rem .5rem;text-align:left;vertical-align:top}",
+            "thead th{background:#f0f0f0}",
+            "code{background:#f4f4f4;padding:0 .25rem}",
+            "mark{background:#ffe9a8;padding:0 .1rem}",
+            ".ctx{font-size:13px;max-width:24em}",
+            ".nr{width:2em;text-align:right}",
+            ".cmp{image-rendering:pixelated;width:520px;max-width:100%;"
+            "border:1px solid #ccc}",
+            ".muted{color:#777}",
+            ".zaehl{font-size:15px;padding:.4rem .6rem;background:#f4f4f4;"
+            "border:1px solid #ddd;margin:.5rem 0}",
+            "</style></head><body>",
+            "<h1>Sichtpruefung: Zufallsstichprobe</h1>",
+            f"<p class='muted'>Variante {esc(method)}, Margin {margin:g}, "
+            f"Quelle {seed}. Zu beurteilen ist allein: stimmt die Ground "
+            "Truth (Spalte <code>GT</code>) mit dem Scan ueberein? Also nicht, "
+            "ob Tesserat recht hat -- sondern, ob die als sauber geltende "
+            "Kandidatin wirklich dem Papier entspricht. Bitte in der Zeile "
+            "anklicken und zaehlen lassen. Ein <code>falsch</code> hier ist "
+            "ein Fund, den die Kennzahlen als Fehlalarm abgeschrieben haben."
+            "</p>",
+            "<div class='zaehl' id='zaehl'>Noch nichts gewaehlt.</div>",
+            "<table><thead><tr><th>#</th><th>Seite / BBox</th><th>Art</th>"
+            "<th>Etikett</th>"
+            "<th>Kontext</th>"
+            "<th>Kandidatin</th><th>Tesserat</th><th>GT</th>"
+            "<th>Bild</th><th>Urteil</th></tr></thead><tbody>",
+            *rows,
+            "</tbody></table>",
+            "<script>",
+            "const box=document.getElementById('zaehl');",
+            "function tally(){const on=[...document.querySelectorAll("
+            '"input[type=radio]:checked")];',
+            "const n=k=>on.filter(r=>r.value===k).length;",
+            "const f=n('falsch'),t=n('stimmt'),u=n('unklar'),",
+            's=t+f+u,total=document.querySelectorAll("input[type=radio]").length/3;',
+            "box.textContent=s===0?'Noch nichts gewaehlt.':"
+            "s+' von '+total+' beurteilt: '+t+' stimmt, '+f+' falsch, '+u"
+            "+' unklar.';",
+            "const p=s?f/s*100:0;",
+            "if(s>0)box.textContent+=' -- Fehlalarmquote nach Sichtung: '+p.toFixed(1)+' %';}",
+            "document.addEventListener('change',tally);",
+            "</script>",
+            "</body></html>",
+        ]
+    )
+
+
 def render_html(
     *,
     config: dict,
@@ -1063,6 +1261,8 @@ def render_html(
         "th,td{border:1px solid #d5d5d5;padding:.3rem .5rem;text-align:left;vertical-align:top}",
         "thead th{background:#f0f0f0}",
         "code{background:#f4f4f4;padding:0 .25rem}",
+        "mark{background:#ffe9a8;padding:0 .1rem}",
+        ".ctx{font-size:13px;max-width:26em}",
         ".cmp{image-rendering:pixelated;width:600px;max-width:100%;border:1px solid #ccc}",
         ".bad{color:#b02020}.good{color:#187a32}.muted{color:#777}",
         "</style></head><body>",
@@ -1132,10 +1332,14 @@ def render_html(
             "<h2>Markierte Streitstellen</h2>",
             "<p class='muted'>Alle Einheiten, die bei dieser Margin ein Flag setzen -- "
             "auch die Fehlalarme, denn die sind fuer die Beurteilung die interessanteren. "
-            "Bild: Druck links, daneben die Lesarten auf die Druckgeometrie gelegt "
-            "(gruen = Gewinner, rot = zu pruefende Lesart).</p>",
+            "Bild: Ausschnitt mit Umgebung, Druck links, daneben die Lesart auf die "
+            "Druckgeometrie gelegt (gruen = Gewinner, rot = zu pruefende Lesart); der "
+            "gemessene Bereich ist markiert, Zeichen ohne Vorlage stehen als Hinweis "
+            "unter dem Panel. <code>Kontext</code> ist die ganze Box mit hervorgehobenem "
+            "Wort -- unklare Stellen bitte dort beurteilen, nicht am Wort allein.</p>",
             "<table><thead><tr><th>Seite</th><th>BBox</th><th>Art</th><th>Variante</th>"
-            "<th>Kandidatin</th><th>Tesserat</th><th>Gewinner</th><th>delta</th>"
+            "<th>Kandidatin</th><th>Tesserat</th><th>Kontext (Kandidatin)</th>"
+            "<th>Gewinner</th><th>delta</th>"
             "<th>Wahrheit</th><th>Bild</th></tr></thead><tbody>",
         ]
     )
@@ -1163,6 +1367,7 @@ def render_html(
                 f"<td>{esc(kind)}</td><td>{esc(method)}</td>"
                 f"<td><code>{esc(unit['candidate'])}</code></td>"
                 f"<td><code>{esc(unit['tess'])}</code></td>"
+                f"<td class='ctx'>{context_html(record.get('box_text', ''), unit['candidate'])}</td>"
                 f"<td><code>{esc(result.get('best'))}</code></td>"
                 f"<td>{'' if result.get('delta') is None else round(result['delta'], 4)}</td>"
                 f"<td class='{cls}'>{truth}</td><td>{image}</td></tr>"
@@ -1207,21 +1412,22 @@ def print_summary(
 
     print(
         f"{'Variante':>12} {'TP':>4} {'FP':>4} {'FN':>4} {'Prec.':>7} {'Recall':>7} "
-        f"{'F1':>6} {'Fehlalarm':>10} {'Wort-R':>7} {'Korr.':>6}"
+        f"{'F1':>6} {'Fehlalarm':>10} {'Wort-R':>7} {'Korr.E':>7}"
     )
     print(
         f"{'Phase 2':>12} {summary['phase2']['tp']:>4} {summary['phase2']['fp']:>4} "
         f"{summary['phase2']['fn']:>4} {summary['phase2']['precision']:>7.3f} "
         f"{summary['phase2']['recall']:>7.3f} {summary['phase2']['f1']:>6.3f} "
-        f"{summary['phase2']['fehlalarm']:>9.1%} {'-':>7} {'-':>6}"
+        f"{summary['phase2']['fehlalarm']:>9.1%} {'-':>7} {'-':>7}"
     )
     for method in METHODS:
         row = summary[method]
         print(
             f"{NAMES[method]:>12} {row['tp']:>4} {row['fp']:>4} {row['fn']:>4} "
             f"{row['precision']:>7.3f} {row['recall']:>7.3f} {row['f1']:>6.3f} "
-            f"{row['fehlalarm']:>9.1%} {row['u_recall']:>7.3f} {row['corrected']:>6}"
+            f"{row['fehlalarm']:>9.1%} {row['u_recall']:>7.3f} {row['corrected']:>7}"
         )
+    print("Korr.E = korrigierte Einheiten (Wort-Einheiten, nicht Boxen).")
 
     print(f"\nAbnahme (gepflanzte Fehler, Margin {margin:g}):")
     for method in ("A", "B"):
@@ -1312,7 +1518,36 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-images", action="store_true", help="keine Vergleichsbilder"
     )
-    parser.add_argument("--images-limit", type=int, default=MAX_IMAGES)
+    parser.add_argument(
+        "--images-limit", type=int, default=MAX_IMAGES, help="hoechstzahl bilder"
+    )
+    parser.add_argument(
+        "--sample",
+        type=int,
+        default=0,
+        metavar="N",
+        help="zusaetzlich N markierte Einheiten zufaellig zum beurteilen "
+        "(0 = alle markierten, kein zusatzlauf)",
+    )
+    parser.add_argument(
+        "--sample-method",
+        choices=("A", "B"),
+        default="B",
+        help="variante, aus der die stichprobe zieht",
+    )
+    parser.add_argument(
+        "--sample-fp",
+        action="store_true",
+        help="stichprobe nur aus als sauber geltenden boxen (label 0) -- "
+        "das ist die menge, aus der die fehlalarmquote kommt",
+    )
+    parser.add_argument(
+        "--sample-seed",
+        type=int,
+        default=7,
+        help="zufallsquelle der stichprobe -- fest, damit sie nachrechenbar ist",
+    )
+    parser.add_argument("--sample-html", type=Path, default=OUT_DIR / "stichprobe.html")
     parser.add_argument("--json", type=Path, default=CACHE_DIR / "phase3.json")
     parser.add_argument("--html", type=Path, default=OUT_DIR / "phase3.html")
     args = parser.parse_args(argv)
@@ -1419,6 +1654,17 @@ def main(argv: list[str] | None = None) -> int:
         margin=args.margin,
     )
     args.html.write_text(html_text, encoding="utf-8")
+
+    sample_text = render_sample(
+        records=records,
+        method=args.sample_method,
+        margin=args.margin,
+        seed=args.sample_seed,
+        n=args.sample,
+        only_fp=args.sample_fp,
+    )
+    args.sample_html.parent.mkdir(parents=True, exist_ok=True)
+    args.sample_html.write_text(sample_text, encoding="utf-8")
 
     print_summary(
         cases=cases,

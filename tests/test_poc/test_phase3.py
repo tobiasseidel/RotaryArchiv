@@ -464,3 +464,107 @@ def druck(text: str, *, size: int = 24) -> Image.Image:
         size=size,
     )
     return laid.point(lambda value: 255 - value)
+
+
+class TestKontext:
+    def test_markiert_das_wort(self):
+        out = p3.context_html("der Rotary Club Dresden", "Club")
+        assert out == "der Rotary <mark>Club</mark> Dresden"
+
+    def test_sonderzeichen_sind_escaped(self):
+        out = p3.context_html("a <b> Club", "Club")
+        assert out == "a &lt;b&gt; <mark>Club</mark>"
+
+    def test_ohne_token_ist_nur_text(self):
+        assert p3.context_html("Club Dresden", "") == "Club Dresden"
+
+    def test_leerer_boxtext(self):
+        assert p3.context_html("", "Club") == "<span class='muted'>leer</span>"
+
+    def test_token_fehlt_im_text(self):
+        assert p3.context_html("Club Dresden", "Verein") == "Club Dresden"
+
+    def test_nur_das_erste_vorkommen(self):
+        out = p3.context_html("Club und Club", "Club")
+        assert out == "<mark>Club</mark> und Club"
+
+
+def eintrag_mit_bild(page: int, bbox_id: int, *, delta, i: int = 0) -> dict:
+    """Ein markierter Satz mit Kontext und Vergleichsbild."""
+    rec = eintrag(page, bbox_id, label=0, delta=delta, wrong=False, method="B")
+    rec["i"] = i
+    rec["box_text"] = f"der Club Dresden {bbox_id} rotarv"
+    rec["images"] = {"A": "", "B": f"phase3/img/{page}_{bbox_id}_B_{i}_cmp.png"}
+    return rec
+
+
+class TestStichprobe:
+    def test_zieht_nur_markierte(self):
+        records = [
+            eintrag_mit_bild(14, 1, delta=0.5),
+            eintrag_mit_bild(14, 2, delta=None),
+        ]
+        picks = p3.sample_flagged(records, method="B", margin=0.02, n=10)
+        assert [r["bbox_id"] for r in picks] == [1]
+
+    def test_ist_nach_quelle_nachrechenbar(self):
+        records = [eintrag_mit_bild(14, n, delta=0.5, i=n) for n in range(20)]
+        erste = p3.sample_flagged(records, method="B", margin=0.02, n=5, seed=3)
+        zweite = p3.sample_flagged(records, method="B", margin=0.02, n=5, seed=3)
+        assert erste == zweite
+        assert len(erste) == 5
+
+    def test_andere_quelle_waehlt_anders(self):
+        records = [eintrag_mit_bild(14, n, delta=0.5, i=n) for n in range(20)]
+        erste = p3.sample_flagged(records, method="B", margin=0.02, n=5, seed=1)
+        zweite = p3.sample_flagged(records, method="B", margin=0.02, n=5, seed=2)
+        assert [r["bbox_id"] for r in erste] != [r["bbox_id"] for r in zweite]
+
+    def test_mehr_gefordert_als_da_ist(self):
+        records = [eintrag_mit_bild(14, 1, delta=0.5)]
+        assert len(p3.sample_flagged(records, method="B", margin=0.02, n=50)) == 1
+
+    def test_bericht_zaehlt_mit(self):
+        records = [
+            eintrag_mit_bild(14, 1, delta=0.5),
+            eintrag_mit_bild(15, 2, delta=0.7),
+        ]
+        out = p3.render_sample(records=records, method="B", margin=0.02, seed=7, n=0)
+        assert out.count("data-nr=") == 2
+        assert "tally()" in out
+        assert "phase3/img/14_1_B_0_cmp.png" in out
+        assert "<mark>rotarv</mark>" in out
+
+    def test_bericht_ohne_bild(self):
+        rec = eintrag_mit_bild(14, 1, delta=0.5)
+        rec["images"] = {"A": "", "B": ""}
+        out = p3.render_sample(records=[rec], method="B", margin=0.02, seed=7, n=0)
+        assert "kein Bild" in out
+
+
+class TestGtHinweis:
+    def test_mismatch_mit_gt(self):
+        unit = {"kind": MISMATCH, "gt_token": "fuer", "wrong": False}
+        assert p3.gt_hint(unit) == "fuer"
+
+    def test_mismatch_ohne_zuordnung(self):
+        unit = {"kind": MISMATCH, "gt_token": None, "wrong": True}
+        assert p3.gt_hint(unit) == "nicht zuordenbar"
+
+    def test_missing_falsch_ist_der_gt_wortlaut(self):
+        """Fehlt das Wort wirklich in der Kandidatin, ist die Lesung die GT."""
+        unit = {"kind": MISSING, "gt_token": "etc", "wrong": True}
+        assert p3.gt_hint(unit) == "etc"
+
+    def test_missing_unbeanstandet_ist_keine_gt(self):
+        """Ohne Fehler ist gt_token die Tesserat-Lesung -- nicht die GT."""
+        unit = {"kind": MISSING, "gt_token": "42", "wrong": False}
+        assert p3.gt_hint(unit) == "nicht in der GT"
+
+    def test_extra_falsch(self):
+        unit = {"kind": EXTRA, "gt_token": None, "wrong": True}
+        assert p3.gt_hint(unit) == "in der GT nicht vorhanden"
+
+    def test_extra_unbeanstandet(self):
+        unit = {"kind": EXTRA, "gt_token": None, "wrong": False}
+        assert p3.gt_hint(unit) == "auch in der GT"
