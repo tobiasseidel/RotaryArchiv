@@ -78,6 +78,7 @@ def eintrag(
         "page": page,
         "bbox_id": bbox_id,
         "label": label,
+        "images": {"A": "", "B": "", "C": ""},
         "unit": {
             "kind": kind,
             "pos": 0,
@@ -568,3 +569,52 @@ class TestGtHinweis:
     def test_extra_unbeanstandet(self):
         unit = {"kind": EXTRA, "gt_token": None, "wrong": False}
         assert p3.gt_hint(unit) == "auch in der GT"
+
+
+class TestBericht:
+    """Die Tabelle der markierten Streitstellen sagt Etikett, nicht Wahrheit."""
+
+    @staticmethod
+    def bericht() -> str:
+        records = [
+            eintrag(14, 1, label=0, delta=0.5, wrong=False, best="rotarv"),
+            eintrag(14, 2, label=1, delta=0.9, wrong=True, best="rotarv"),
+        ]
+        cases: list = []
+        flags = {m: p3.case_flags(records, method=m, margin=0.02) for m in p3.METHODS}
+        summary = {"phase2": p3.case_metrics(cases, flags={})}
+        rows: dict[str, list] = {}
+        tabs: dict[str, dict] = {}
+        for method in p3.METHODS:
+            row = p3.case_metrics(cases, flags[method])
+            row.update(p3.unit_metrics(records, method=method, margin=0.02))
+            row.pop("reasons", None)
+            summary[method] = row
+            rows[method] = p3.sweep(records, cases, method=method)
+            tabs[method] = p3.cross_tab(records, cases, method=method, margin=0.02)
+        return p3.render_html(
+            config={"beschreibung": "test"},
+            summary=summary,
+            rows=rows,
+            tabs=tabs,
+            records=records,
+            margin=0.02,
+        )
+
+    def test_spalte_heisst_etikett(self):
+        out = self.bericht()
+        assert "<th>Etikett</th>" in out
+        assert "Wahrheit" not in out
+
+    def test_saubere_box_ist_kein_fehler_laut_gt(self):
+        """Ein Fehlalarm wird nicht mehr als Wahrheit gefuehrt."""
+        assert "kein Fehler (laut GT)" in self.bericht()
+
+    def test_gepflanzter_fehler_steht_dabei(self):
+        assert "gepflanzter Fehler" in self.bericht()
+
+    def test_etikett_ist_nicht_wahrheit(self):
+        """Der Hinweis auf die fehlbare GT fehlt nicht."""
+        out = self.bericht()
+        assert "kein Urteil ueber das Papier" in out
+        assert "Textlayer" in out

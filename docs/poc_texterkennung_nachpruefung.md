@@ -681,6 +681,13 @@ Margin-Default 0,02 (F1-Bestpunkt), Phase-2-Baseline 0,05 / 0,0 / 0,0.
 > wenn es auch praktikabel arbeitet, und 66 % Fehlalarme sind es nicht. Für A
 > und B gilt dasselbe Bild wie in Phase 2: mehr Treffer pro Markierung, aber
 > dieselbe Fehlalarmlast.
+>
+> **Nachtrag (22.10.2026):** Die Fehlalarmquote in dieser Tabelle ist gemessen
+> gegen einen Textlayer, der in einer 40er-Zufallsstichprobe in 11 von 40
+> Fällen selbst nicht dem Scan entsprach. Korrigiert liegen A und B bei ca.
+> **43 – 58 %** statt 69,5 % – der Abnahmegrenze von 20 % näher, aber noch
+> nicht an ihr. Das ändert am Urteil nichts, nur an der Begründung;
+> Rechnung und Intervalle stehen unten bei der Sichtung.
 
 **Kein Margin rettet A/B.** Sweep über die gespeicherten Datensätze (Variante B):
 
@@ -860,7 +867,8 @@ gefunden, die real ist.
 Herausgezogen sind sie als Beispiele der Fehlalarm-Familien – daraus lässt
 sich keine Quote ableiten, nur die Aussage, dass die Etiketten fehlbar sind
 und die gemessene Fehlalarmquote deshalb eine **Obergrenze** ist, kein
-Ist-Zustand. Der belastbare Wert kommt aus der Zufallsstichprobe unten.
+Ist-Zustand. Die belastbare Zahl liefert die Zufallsstichprobe unten – sie
+beziffert die Korrektur auf **43 – 58 %** Fehlalarm (Boxenebene) statt 69,5 %.
 
 #### Stichproben-Bogen: `stichprobe.html`
 
@@ -892,6 +900,48 @@ gepflanzten Fehler ist `gt_token` im JSON die Tesserat-Lesung und **keine**
 GT-Aussage (`gt_hint` schreibt dort „nicht in der GT"), bei EXTRA „auch in
 der GT". Eine Marke, die als GT belegt gilt, ohne belegt zu sein, wäre im
 Sichtprüfer die schlimmste denkbare Falle.
+
+#### Ergebnis der Sichtung: 40/40 beurteilt (22.10.2026)
+
+18 „stimmt", 11 „falsch", 11 „unklar". Die Zaehlleiste druckt daraus
+**27,5 %** – das ist die Quote der beurteilt **falschen** Etiketten auf
+Einheitenebene, gemessen gegen das Papier. Zwei Einschränkungen gehören
+dazu, sonst wird die Zahl überlesen:
+
+**1. Die Abnahme zählt Boxen, die Stichprobe zählt Einheiten.** Die 66
+FP-Boxen von B enthalten 124 markierte label-0-Einheiten (Mittel 1,88 je
+Box, Median 1, eine Box 10). Wo mehrere Einheiten einer Box markiert sind,
+genügt ein echter Fund, um die ganze Box zum Treffer zu machen. Rechnet man
+die Einheitenquote auf Boxenebene hoch (je Box mit `1 − (1 − p)^k`, soweit
+die Einheiten unabhängig sind):
+
+| Umrechnung | nur „falsch" (11/40) | „falsch + unklar" (22/40) |
+|---|---|---|
+| Einheitenquote (gemessen) | 27,5 % | 55,0 % |
+| Wilson 95 %-Intervall | 16,1 – 42,8 % | 39,8 – 69,3 % |
+| **Boxenquote** (umgerechnet) | **58,0 %** [50,4 – 62,9] | **43,3 %** [33,1 – 52,0] |
+
+Die Unabhängigkeit innerhalb der Box ist eine Annahme, keine Messung – echte
+Textlayer-Fehler häufen sich pro Seite (dort, wo die Setzerei schwächelt),
+also ist die wahre Boxenquote **eher noch niedriger** als 58 %. Das
+Intervall steht als Korrektur für n = 40; eine engere Aussage bräuchte mehr
+beurteilte Stellen.
+
+**2. Die 11 „unklar" sind eine Aussage über die Methode, nicht über das
+Papier.** In 27,5 % der gezogenen Stellen konnte der Prüfer am Bild nicht
+entscheiden – bei einer Menge, die ohnehin als sauber galt. Ob das an der
+Bildqualität, an der Boxgeometrie oder am Textlayer selbst liegt, sagt die
+Stichprobe nicht; die Entscheidung fiel an der Kontextspalte.
+
+**Konsequenz für die Abnahme.** Die Fehlalarmquote von B ist keine 69,5 %,
+sondern ca. 43 – 58 %; die Marke „Fehlalarm" traf B bei einem großen Teil
+der Fälle zu Unrecht. Auch die korrigierte Quote liegt weit über der
+Abnahmegrenze von 20 %: **Route (ii) bleibt verfehlt**, der Abstand schrumpft
+aber von „um das Vierfache" auf „um das Doppel- bis Zweieinhalbfache".
+Route (i) (55,6 % Bestätigung, 38,0 % Korrekturen) ist von der GT-Schwäche
+kaum betroffen, weil gepflanzte Fehler definitionsgemäß eine echte Abweichung
+zur GT sind. Der Bericht nennt die Spalte deshalb **„Etikett"** statt
+„Wahrheit" – sie beschreibt, was die GT behauptet, nicht, was gedruckt steht.
 
 ### Phase 4 – Overlay & Lesbarkeit *(1–2 Tage)*
 

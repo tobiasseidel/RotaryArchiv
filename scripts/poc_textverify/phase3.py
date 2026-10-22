@@ -1331,16 +1331,22 @@ def render_html(
             "</tbody></table>",
             "<h2>Markierte Streitstellen</h2>",
             "<p class='muted'>Alle Einheiten, die bei dieser Margin ein Flag setzen -- "
-            "auch die Fehlalarme, denn die sind fuer die Beurteilung die interessanteren. "
+            "auch die, die als Fehlalarm gelten, denn die sind fuer die Beurteilung "
+            "die interessanteren. <b>Etikett</b> ist kein Urteil ueber das Papier: es "
+            "stammt aus der Ground Truth im PDF-Textlayer, und die Sichtung einer "
+            "40er-Zufallsstichprobe fand in 11 von 40 Faellen, dass der Textlayer "
+            "selbst nicht dem Scan entspricht -- solche Stellen sind echte Funde, "
+            "hier aber als 'kein Fehler (laut GT)' gefuehrt. <code>Kontext</code> "
+            "ist die ganze Box mit hervorgehobenem Wort -- unklare Stellen bitte "
+            "dort beurteilen, nicht am Wort allein. "
             "Bild: Ausschnitt mit Umgebung, Druck links, daneben die Lesart auf die "
             "Druckgeometrie gelegt (gruen = Gewinner, rot = zu pruefende Lesart); der "
             "gemessene Bereich ist markiert, Zeichen ohne Vorlage stehen als Hinweis "
-            "unter dem Panel. <code>Kontext</code> ist die ganze Box mit hervorgehobenem "
-            "Wort -- unklare Stellen bitte dort beurteilen, nicht am Wort allein.</p>",
+            "unter dem Panel.</p>",
             "<table><thead><tr><th>Seite</th><th>BBox</th><th>Art</th><th>Variante</th>"
             "<th>Kandidatin</th><th>Tesserat</th><th>Kontext (Kandidatin)</th>"
             "<th>Gewinner</th><th>delta</th>"
-            "<th>Wahrheit</th><th>Bild</th></tr></thead><tbody>",
+            "<th>Etikett</th><th>Bild</th></tr></thead><tbody>",
         ]
     )
     shown = 0
@@ -1353,7 +1359,7 @@ def render_html(
             kind = {"mismatch": "Zeichen", "missing": "fehlt", "extra": "zu oft"}.get(
                 unit["kind"], unit["kind"]
             )
-            truth = "Fehler" if unit["wrong"] else "Fehlalarm"
+            etikett = "gepflanzter Fehler" if unit["wrong"] else "kein Fehler (laut GT)"
             cls = "good" if unit["wrong"] else "bad"
             image = ""
             if record["images"].get(method):
@@ -1370,7 +1376,7 @@ def render_html(
                 f"<td class='ctx'>{context_html(record.get('box_text', ''), unit['candidate'])}</td>"
                 f"<td><code>{esc(result.get('best'))}</code></td>"
                 f"<td>{'' if result.get('delta') is None else round(result['delta'], 4)}</td>"
-                f"<td class='{cls}'>{truth}</td><td>{image}</td></tr>"
+                f"<td class='{cls}'>{etikett}</td><td>{image}</td></tr>"
             )
             shown += 1
     parts.extend(
