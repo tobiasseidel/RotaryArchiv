@@ -682,12 +682,16 @@ Margin-Default 0,02 (F1-Bestpunkt), Phase-2-Baseline 0,05 / 0,0 / 0,0.
 > und B gilt dasselbe Bild wie in Phase 2: mehr Treffer pro Markierung, aber
 > dieselbe Fehlalarmlast.
 >
-> **Nachtrag (22.10.2026):** Die Fehlalarmquote in dieser Tabelle ist gemessen
-> gegen einen Textlayer, der in einer 40er-Zufallsstichprobe in 11 von 40
-> Fällen selbst nicht dem Scan entsprach. Korrigiert liegen A und B bei ca.
-> **43 – 58 %** statt 69,5 % – der Abnahmegrenze von 20 % näher, aber noch
-> nicht an ihr. Das ändert am Urteil nichts, nur an der Begründung;
-> Rechnung und Intervalle stehen unten bei der Sichtung.
+> **Nachtrag (22.10.2026, korrigiert 25.10.):** Die Fehlalarmquote in dieser
+> Tabelle ist gemessen gegen einen Textlayer, der in einer 40er-Zufallsstichprobe
+> in 11 von 40 Fällen selbst nicht dem Scan entsprach. Nachgerechnet liegt die
+> Korrektur bei **58 – 69,5 %** statt 69,5 %, **nicht** bei 43 – 58 %: die
+> Stichprobe-Sichtung hatte alle 11 abweichenden Etiketten als echte Funde
+> gewertet, PP4 zeigt aber, dass die meisten davon falsch angeordnete Boxen
+> waren und gar keinen Textbefund darstellen. Der Abstand zur Abnahmegrenze von
+> 20 % bleibt also fast unverändert groß – der Grund wechselt nur von
+> „gemessen gegen schlechte GT" zu „Boxen, die keine Zeilenboxen sind".
+> Rechnung und Intervalle stehen unten bei Sichtung und PP4.
 
 **Kein Margin rettet A/B.** Sweep über die gespeicherten Datensätze (Variante B):
 
@@ -867,8 +871,10 @@ gefunden, die real ist.
 Herausgezogen sind sie als Beispiele der Fehlalarm-Familien – daraus lässt
 sich keine Quote ableiten, nur die Aussage, dass die Etiketten fehlbar sind
 und die gemessene Fehlalarmquote deshalb eine **Obergrenze** ist, kein
-Ist-Zustand. Die belastbare Zahl liefert die Zufallsstichprobe unten – sie
-beziffert die Korrektur auf **43 – 58 %** Fehlalarm (Boxenebene) statt 69,5 %.
+Ist-Zustand. Die belastbare Zahl liefert die Zufallsstichprobe unten – wobei
+sich deren Korrektur inzwischen selbst wieder teilweise zurückgenommen hat
+(PP4: die meisten „falschen" Etiketten waren falsch angeordnete Boxen; die
+Bandbreite steht dort bei **58 – 69,5 %** statt 69,5 %).
 
 #### Stichproben-Bogen: `stichprobe.html`
 
@@ -927,21 +933,93 @@ also ist die wahre Boxenquote **eher noch niedriger** als 58 %. Das
 Intervall steht als Korrektur für n = 40; eine engere Aussage bräuchte mehr
 beurteilte Stellen.
 
+> **Stand 25.10.:** Beide Spalten setzten voraus, dass die Etiketten „falsch"
+> bzw. „falsch + unklar" echte Funde sind. PP4 zeigt, dass die meisten davon
+> falsch angeordneten Boxen sind – damit ist `p` kleiner als 11/40 und die
+> **linke Spalte (58,0 %) ist der einzige noch erreichbare Wert**; die rechte
+> entfällt. Die Rechnung oben bleibt gültig, nur ihr Anwendungsfall nicht.
+
 **2. Die 11 „unklar" sind eine Aussage über die Methode, nicht über das
 Papier.** In 27,5 % der gezogenen Stellen konnte der Prüfer am Bild nicht
 entscheiden – bei einer Menge, die ohnehin als sauber galt. Ob das an der
 Bildqualität, an der Boxgeometrie oder am Textlayer selbst liegt, sagt die
 Stichprobe nicht; die Entscheidung fiel an der Kontextspalte.
 
-**Konsequenz für die Abnahme.** Die Fehlalarmquote von B ist keine 69,5 %,
-sondern ca. 43 – 58 %; die Marke „Fehlalarm" traf B bei einem großen Teil
-der Fälle zu Unrecht. Auch die korrigierte Quote liegt weit über der
-Abnahmegrenze von 20 %: **Route (ii) bleibt verfehlt**, der Abstand schrumpft
-aber von „um das Vierfache" auf „um das Doppel- bis Zweieinhalbfache".
+**Konsequenz für die Abnahme.** Unter der Annahme, dass alle 11 Etiketten
+„falsch" echte Funde sind, läge die Fehlalarmquote von B bei 43 – 58 % statt
+69,5 %; die Marke „Fehlalarm" träfe B dann bei einem großen Teil der Fälle zu
+Unrecht. Auch diese korrigierte Quote läge weit über der Abnahmegrenze von
+20 %: **Route (ii) bleibt verfehlt**, der Abstand schrumpfte von „um das
+Vierfache" auf „um das Doppel- bis Zweieinhalbfache".
+
+> **Vorbehalt (PP4, 25.10.2026):** Die Annahme hielt der Nachprüfung nicht
+> stand – die meisten der 11 waren falsch angeordnete Boxen und damit **keine**
+> Funde. Die Bandbreite steht deshalb bei **58 – 69,5 %**, nicht bei 43 – 58 %;
+> Einzelheiten und Rechnung im nächsten Abschnitt.
+
 Route (i) (55,6 % Bestätigung, 38,0 % Korrekturen) ist von der GT-Schwäche
 kaum betroffen, weil gepflanzte Fehler definitionsgemäß eine echte Abweichung
 zur GT sind. Der Bericht nennt die Spalte deshalb **„Etikett"** statt
 „Wahrheit" – sie beschreibt, was die GT behauptet, nicht, was gedruckt steht.
+
+#### PP4: die Störquelle sind die Boxen, nicht die Ground Truth *(25.10.2026)*
+
+Rückmeldung zur Sichtung: die Vergleichsbilder allein überzeugen nicht. Die
+meisten Boxen mit falscher Ground Truth waren **falsch angeordnet** – Beispiel
+ein Artefakt der Nachbarseite am Seitenrand –, die Stelle war für die
+Textprüfung also irrelevant. Nachgemessen an den 66 FP- und 29 TP-Boxen von B
+(margin 0,02; `bbox_pixel` ist ein 0–1000-Raster, alle Angaben in Promille):
+
+| Befund | FP (66 Boxen) | TP (29 Boxen) |
+|---|---|---|
+| nächster Seitenrand ≤ 80 ‰ | 47 (71 %) | 11 (38 %) |
+| Boxbreite Median | 812 ‰ | 765 ‰ |
+| Boxhöhe Median | **60 ‰** (≈ 2 Zeilen) | **31 ‰** (≈ 1 Zeile) |
+
+Zwei Befunde tragen die Aussage:
+
+- **Seite 119 allein liefert 7 FP-Boxen mit 33 Einheiten** – rund ein Viertel
+  aller 124 markierten label-0-Einheiten – und **keinen einzigen Treffer**.
+  Alle sieben laufen von x ≈ 92 ‰ bis x ≈ 950 ‰, also über die **volle
+  Satzbreite quer durch den Spaltensteg**, zwischen 30 und 75 ‰ hoch (ein bis
+  zweieinhalb Zeilen). Ihre Wörter sind „kererute", „jonluss",
+  „toraussiohtiicher". Ihre Ground Truth ist nicht *falsch*, sie ist **nicht
+  definiert**: für eine Box, die zwei Spalten und zwei Zeilen überspannt,
+  sagt der Textlayer dieser Seite schlicht nichts aus.
+- **Die Höhe trennt stärker als Rand oder Breite.** Einzelne Filter, jeweils
+  „die Box wird nicht mehr markiert, wenn …":
+
+  | Filter | FP übrig | TP übrig | Fehlalarm |
+  |---|---|---|---|
+  | Randabstand ≥ 80 ‰ | 19 | 18 | 51,4 % |
+  | Höhe ≤ 40 ‰ | 19 | 20 | 48,7 % |
+  | Höhe ≤ 50 ‰ **und** Rand ≥ 80 ‰ | 10 | 13 | 43,5 % |
+
+**Damit kippt das Ergebnis der Sichtung – nach oben.** Die 43 – 58 % beruhten
+darauf, alle 11 Etiketten „falsch" als echte Funde zu zählen (deshalb `p` =
+11/40). Wenn die meisten davon falsch angeordnete Boxen sind, sind sie **keine**
+Funde, und die korrigierte Quote rückt zur Messung zurück:
+
+| echte Textbefunde unter den 11 Etiketten (r) | 0 | 3 | 5 | 8 | 11 |
+|---|---|---|---|---|---|
+| korrigierte Fehlalarmquote (Boxenebene) | 69,5 % | 66,5 % | 64,4 % | 61,3 % | 58,0 % |
+
+„Die meisten von 11 sind irrelevant" heißt `r ≤ 5`, also **mindestens 64,4 %**.
+Die 43 %-Variante (alle „falsch" **und** alle „unklar" als Funde) ist damit
+ungenutzt geworden. Die ehrliche Bandbreite über alle Lesarten ist jetzt
+**58 – 69,5 %**: der Zuschlag der fehlbaren Ground Truth beträgt damit höchstens
+elf Punkte, nicht sechsundzwanzig. **Der Fehlalarm ist echt, nicht gemessen
+gegen ein schlechtes Etikett.**
+
+Zwei Vorbehalte zu den Filterzeilen: erstens sind sie **nachgeschaut**, nicht
+vorausgesagt – ausgerechnet an denselben 95 Boxen, die sie bewerten, und jede
+Zahl braucht eine Bestätigung an frischen Daten. Zweitens nimmt der beste
+Filter 56 der 66 FP aus der Bewertung und mit ihnen **16 der 29 TP**: die
+gepflanzten Fehler sitzen sehr häufig in genau denselben unplausiblen Boxen.
+Als Rezept ist das nichts. Als Diagnose ist es viel: **der Fehlalarm-Anteil
+sitzt überwiegend in Boxen, die keine Zeilenboxen sind** – und genau das ist
+obenstream zu beheben (Boxplausibilität vor dem Textabgleich), nicht an der
+Schwelle des Prüfscores.
 
 ### Phase 4 – Overlay & Lesbarkeit *(1–2 Tage)*
 
@@ -952,16 +1030,39 @@ zur GT sind. Der Bericht nennt die Spalte deshalb **„Etikett"** statt
       auffällige Boxen magenta gegen blaue Normbox und färbt Wortrahmen nach
       Tesseract-Konfidenz; die Dreiteilung nach Score und eigene
       Korrekturvorschläge fehlen noch
-- [ ] `enhanced.png`: CLAHE + Otsu-Binarisierung der Originalseite → Originaltext deutlich
-      besser lesbar, direkt daneben
-- [x] `clean_text.html`: statische Einzeldatei mit positionsgenauem, kontrastreichem Text
+- [x] `enhanced.png`: CLAHE + Otsu-Binarisierung der Originalseite → Originaltext deutlich
+      besser lesbar, drei Panels nebeneinander – **erledigt**, siehe unten (`enhance.py`)
+- [x] `clean_text.html`: statatische Einzeldatei mit positionsgenauem, kontrastreichem Text
       (Wort für Wort an `words.json`-Koordinaten) – **kein Produkt-Frontend**, nur zum
       Nachschlagen im Browser – *erledigt als Vorschau, siehe unten*
 - [ ] optional: PDF mit echtem Textlayer via `reportlab` (bereits Dependency)
 
 **Abnahme:** Auf einer Seite finden wir eine bewusst eingebaute Fehlstelle in < 30 Sekunden
-über Overlay + Enhance. – *noch offen*, solange `enhanced.png` fehlt; die Vorschau unten
-deckt den Textteil der Aufgabe bereits ab.
+über Overlay + Enhance. – Die Voraussetzung ist erfüllt (beide Bilder liegen je Seite
+nebeneinander), der 30-Sekunden-Durchlauf selbst ist **noch offen** (PP5).
+
+#### Lesbarkeit: `enhanced.png`
+
+`enhance.py` schreibt je Seite ein Bild mit drei Panels **nebeneinander**, ohne die
+Geometrie zu verändern – sonst passt es nicht mehr zum `overlay.png` daneben:
+
+| Panel | Inhalt |
+|---|---|
+| Original | das Seitenbild unverändert, zum Gegenprüfen |
+| CLAHE | lokale Kontrastverstärkung (cv2, `clipLimit=2.0`, 8×8-Kacheln) |
+| Otsu | Hart-Schwarzweiß über die Otsu-Schwelle des Histogramms |
+
+```
+python -m scripts.poc_textverify.enhance --pages 14,119   # einzelne Seiten
+python -m scripts.poc_textverify.enhance --all            # alle mit page.jpg/words.json
+#  -> data/poc/textverify/<seite>/enhanced.png
+```
+
+Die Otsu-Schwelle wird aus dem Histogramm gerechnet (256 Schritte, reines Python),
+damit das Ergebnis nicht davon abhängt, ob OpenCV installiert ist; ohne cv2 fällt
+CLAHE auf `ImageOps.autocontrast` zurück **und sagt das im Panel auch**. Geprüft in
+`tests/test_poc/test_enhance.py` (13 Tests): Panelmaße, unverändertes Original,
+hart binäres Otsu-Panel, CLI samt ehrlichem Überspringen fehlender Seiten.
 
 #### Textschicht auf dem Scan: `clean_text.html`
 
@@ -1025,6 +1126,60 @@ Phase 3 interessant sind:
 
 Ergebnis: **Go / No-Go / Modell-Tausch** als einseitige Entscheidungsvorlage.
 
+#### Zwischenstand zur Entscheidung *(Rückmeldung 25.10.2026)*
+
+**Go mit Auflagen – die Richtung trägt, aber zwei Bedingungen müssen zuerst
+erfüllt sein.**
+
+**1. Die Wortpositionierung für sich genommen ist sinnvoll.** Das ist die
+Grundentscheidung, und sie fällt aus: liegen die Wörter richtig auf dem Scan,
+ist die Positions-Erkennung brauchbar. Der Mehrwert entsteht im nächsten
+Schritt, nicht mehr in der Erkennungstechnik – sondern beim **Matching von
+Schriftart und Schriftgröße**. Die Basis dafür steht: `clean_text.py` misst
+je Wortbox die tatsächliche Strichhöhe und sagt für die Seite 14 (280 Wörter,
+beide Lesarten identisch) eine Zeichenbreite von **0,804** Strichhöhen für das
+Original gegen **0,876** für `Courier New` – rund 9 % zu breit, über die
+Laufweite verteilt ist der Unterschied sichtbar weg. Offen ist, wodurch die
+Schriftart und der Schriftgrad automatisch bestimmt werden (Familie aus den
+Glyphenformen, Grad aus der gemessenen Strichhöhe relativ zum Satzspiegel).
+
+**2. Bedingung: Datenbank und Abfragen.** Wortidentifikation heißt „wo steht
+dieses Wort" – und diese Antwort muss aus der DB kommen, nicht aus einem JSON,
+das der Browser filtert. Wir hatten früher genau das; gefunden ist es an
+diesen Stellen:
+
+| Stelle | Fund |
+|---|---|
+| `V16Units.vue:21-25` | `fetchDocuments({limit: 500})`, danach **ein Request je Dokument** (`/api/documents/{id}/units`) – bis zu 501 Aufrufe, alles in den Speicher, danach clientseitig `units.filter()` (Zeile 43) |
+| `V15Documents.vue:32` | `limit: 500`, Textfilter clientseitig (Zeile 38); zusätzlich `/api/pages/document/{docId}` je Dokument (Zeile 73) |
+| `useApi.js:127-134` | `getStories` schickt `epoch`/`q`, aber `GET /api/stories` kennt nur `published`/`featured` und liefert `q...all()` (`api/stories.py:105-118`) – **der Filter greift serverseitig nie**; in der Mock-Variante filtert der Browser (Zeile 131) |
+| `GET /api/erschliessung-overview/entities` | `q.all()` ohne `limit` (`api/erschliessung_overview.py:61-89`) – gibt alle Zeilen zurück |
+| `GET /api/v1/persons` | ohne `limit`/`offset`, aggregiert über alle public Units (`api/v1.py:337-348`) |
+
+Die Paginierung ist auf der Serverseite **vorhanden** – `/api/documents/summary`
+(`skip`/`limit`), `/api/documents/` (`skip`/`limit`, Standard 100),
+`/api/v1/documents` (`limit`/`offset`, Standard 50) – das Frontend holt sie
+sich nur nicht und umgeht sie mit `limit: 500`. `stores/admin.js` zeigt die
+richtige Fassung (`params.limit` wird durchgereicht); die Views sind der Teil,
+der abgeschaltet gehört. Bevor Wortabfragen dazukommen, braucht es:
+
+- serverseitige Filterung mit `WHERE` auf indizierten Spalten statt
+  `Array.filter()` im Browser,
+- einen begrenzten, paginierten Listen-Endpunkt je Ansicht,
+- einen Tabellenzugriff für „Wort suchen" über einen **Index auf dem
+  normalisierten Token** (plus Seite/BBox-Spalten), nicht über einen Dump der
+  Texttabelle.
+
+**3. Offen bleibt die Fehlalarmquote.** Sie liegt nach PP4 bei **58 – 69,5 %**
+statt der gemessenen 69,5 % – also nahezu unverändert weit über 20 %. Die
+Störquelle sind Boxen, die keine Zeilenboxen sind; die Behebung gehört vor den
+Textabgleich (Boxplausibilität), nicht an die Score-Schwelle. Ohne diesen
+Schritt liefert die Prüfung so viele unbrauchbare Markierungen, dass der
+Mehrwert in der Sichtung untergeht.
+
+Damit ist die Entscheidungsvorlage offen für die drei Punkte oben; sie steht,
+sobald PP5 (30-Sekunden-Test) und die Boxplausibilität beantwortet sind.
+
 ---
 
 ## 5. Reihenfolge & Risiko
@@ -1053,15 +1208,19 @@ Phase 0 ──► Phase 1 ──► Phase 2 ──┬──► Phase 3 ──►
   Overlay sind ohne DB und ohne Tesseract-Fehlerfälle deterministisch testbar
   (`tests/test_poc/`).
 - **Phase 3:**
-  - `tests/test_poc/test_glyphmatch.py` (43 Tests) – Zellenbau aus den
+  - `tests/test_poc/test_glyphmatch.py` (49 Tests) – Zellenbau aus den
     Spaltenläufen, Fensterwahl bei nachbarnübergreifenden Boxen, Seitenvorlagen
     mit zu wenigen Belegen, Verwirr-Varianten und der Token-Bereich
     (`token_span`) für Wortboxen mit mehreren Tokens;
-  - `tests/test_poc/test_phase3.py` (34 Tests) – Wortsuche, Überspring-Regeln,
-    Tintenprobe, Entscheidung und Abstention, Fallmetriken, Margin-Empfehlung.
-    Die Tintenprobe rendert ihre Fixtures selbst; fehlt auf der Maschine eine
-    Monospace-Schrift, überspringt sie diese Tests (`HAS_FONT`).
-  - Zusammen 267 Tests in `tests/test_poc/`, alle ohne DB, ohne Netz und ohne
+  - `tests/test_poc/test_phase3.py` (56 Tests) – Wortsuche, Überspring-Regeln,
+    Tintenprobe, Entscheidung und Abstention, Fallmetriken, Margin-Empfehlung,
+    Kontext-Spalte, Stichproben-Bogen, GT-Hinweis und die Etikett-Spalte des
+    Berichts. Die Tintenprobe rendert ihre Fixtures selbst; fehlt auf der
+    Maschine eine Monospace-Schrift, überspringt sie diese Tests (`HAS_FONT`).
+  - `tests/test_poc/test_enhance.py` (13 Tests) – Otsu-Schwelle aus dem
+    Histogramm, Panelmaße und unverändertes Original von `enhanced.png`, CLI
+    samt ehrlichem Überspringen fehlender Seiten.
+  - Zusammen 308 Tests in `tests/test_poc/`, alle ohne DB, ohne Netz und ohne
     Tesseract-Binär (`python -m pytest -o addopts="" tests/test_poc`).
 - **Tesseract-Integrationstest** mit einem kleinen, versionierten Bild.
 - **Ground-Truth-Abgleich** (`metrics.py`) läuft als Skript, nicht als Unit-Test
