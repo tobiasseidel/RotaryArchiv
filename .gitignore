@@ -33,6 +33,9 @@ data/poc/textverify/*
 # PoC-Fixpoint: der Ground-Truth-Datensatz gehoert ins Repo, sonst ist die
 # Auswertung nicht reproduzierbar (die DB selbst ist ignoret)
 !data/poc/textverify/dataset.json
+# dieselbe Begriffung fuer die Sichtungs-URteile: die einzige Kopie der
+# manuellen Beurteilung, aus der die Zahlen im Doku-Abschnitt kommen
+!data/poc/textverify/gutachten_urteile.json
 *.pdf
 *.jpg
 *.jpeg

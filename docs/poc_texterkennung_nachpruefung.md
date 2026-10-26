@@ -1177,8 +1177,165 @@ Textabgleich (Boxplausibilität), nicht an die Score-Schwelle. Ohne diesen
 Schritt liefert die Prüfung so viele unbrauchbare Markierungen, dass der
 Mehrwert in der Sichtung untergeht.
 
+> **Stand 26.10.:** durch das Gutachten unten beantwortet – die Bandbreite
+> 58 – 69,5 % war zu pessimistisch. Ein Drittel der Fehlalarm-Boxen ist ein
+> echter Fund, die korrigierte Quote liegt bei **ca. 43 %** (Bandbreite
+> 30 – 55 %). Der vorgeschlagene Geometriefilter dagegen ist im Blindtest
+> gescheitert und wird nicht gebaut; die Störquelle „keine Zeilenbox" bleibt
+> mit einem Viertel der Markierungen bestehen, ist aber über die Koordinaten
+> nicht zu fangen.
+
 Damit ist die Entscheidungsvorlage offen für die drei Punkte oben; sie steht,
-sobald PP5 (30-Sekunden-Test) und die Boxplausibilität beantwortet sind.
+sobald PP5 (30-Sekunden-Test) beantwortet ist – die Boxplausibilität ist es
+seit dem Gutachten vom 26.10.
+
+#### Gutachten: „sitzt die Box auf ihrem Text?" *(Werkzeug zu Punkt 3, 25.10.)*
+
+Punkt 3 ist bisher **beobachtet**, nicht gemessen: die Regel „Höhe ≤ 50 ‰ und
+Rand ≥ 80 ‰" entstand, nachdem dieselben Boxen angesehen worden sind, auf die
+sie angewendet werden soll – ein Filter, der an seinem eigenen Beleg optimiert
+wurde, belegt nichts. Deshalb steht vor der Umsetzung ein Bogen, der die Frage
+**ohne** diese Regel beantwortet:
+
+```bash
+$env:PYTHONPATH = <Projektwurzel>
+venv\Scripts\python -m scripts.poc_textverify.gutachten
+# -> data/poc/textverify/gutachten.html
+# -> data/poc/textverify/gutachten/<seite>_<box>_uebersicht.png
+```
+
+- **36 Zeilen, pro Box gezogen** (nicht pro Einheit – dieselbe Box dreimal zu
+  beurteilen kostet Zeit und sagt nichts Neues): 24 saubere Boxen (Etikett 0)
+  und 12 Fundboxen (Etikett 1), Quelle 23. Die 27 Boxen der ersten Stichprobe
+  (Quelle 7, 40 Einheiten) sind ausgeschlossen – 0 Boxen Überschneidung, alles
+  ist neu.
+- **Zwei Urteile je Zeile.** *Box* (alle Zeilen): liegt die Umrandung auf dem
+  Text, umfasst sie genau eine Zeile, bleibt sie im Satzspiegel? *GT* (nur
+  Etikett 0, wie in der ersten Stichprobe): stimmt die als sauber geltende
+  Ground Truth mit dem Scan überein? Wo beide vorliegen, entsteht die Zahl, die
+  für die Abnahme fehlt: **GT „falsch" + Box „sitzt" = echter Fund**, GT
+  „falsch" + Box „falsch angeordnet" = kein Fund. Das legt `r` fest und damit
+  die korrigierte Fehlalarmquote (58 – 69,5 %).
+- **Blind.** Weder die gemessenen Boxwerte noch das Ergebnis des
+  Geometriefilters stehen im Bogen; die Urteile sollen unabhängig von der Regel
+  zustande kommen, erst danach werden sie dagegen gerechnet.
+- **Pro Zeile zwei Bilder:** die Seitenansicht mit roter Box (440 px, Rahmen aus
+  `bbox_px_page` – geprüft: alle 36 Rahmen innerhalb von 2 px auf dem
+  erwarteten Platz) und der Vergleichsbild-Ausschnitt, dazu der Kontext mit
+  markiertem Wort.
+- **Auswertung:** die Zaehlleiste rechnet beide Urteile und das Kreuz mit; der
+  Knopf „Ergebnis in die Zwischenablage kopieren (JSON)" legt die Einzelurteile
+  ab, damit je Zeile gegen die Regel gerechnet werden kann. Gespeichert und
+  gesendet wird nichts.
+
+Gezogen wird `scripts/poc_textverify/gutachten.py` (`--fp`, `--tp`, `--seed`,
+`--method`, `--margin` bestimmen die Stichprobe, `--pages`/`--bilder`/`--out`
+die Pfade). Tests: `tests/test_poc/test_gutachten.py` (16 Tests) – Auswahl,
+Ausschluss der ersten Stichprobe, Bildmaße, beide Urteilsspalten, Blindheit
+und die CLI.
+
+#### Ergebnis des Gutachtens *(26.10.2026)*
+
+36 von 36 Zeilen beurteilt, Einzelurteile als JSON übernommen. Zwei Fragen,
+zwei Antworten – und die Antwort auf die erste schlägt die Regel um, die
+zuvor im Raum stand.
+
+**1. Die Box sitzt – auch bei den als Fehlalarm geltenden.**
+
+| Stichprobe | Box sitzt | Box falsch angeordnet | unklar |
+|---|---|---|---|
+| 24 Boxen ohne gepflanzten Fehler (Etikett 0) | **17** (70,8 %) | **6** (25,0 %) | 1 |
+| 12 Boxen mit gepflanztem Fehler (Etikett 1) | 11 (91,7 %) | 1 | – |
+| Summe | 28 | 7 | 1 |
+
+Die aus PP4 übernommene Vermutung, **die meisten** Fehlalarm-Boxen seien falsch
+angeordnet, hält der Blindsight nicht stand: sieben Zehntel sitzen auf ihrem
+Text. Falsch angeordnet ist jede vierte – ein Anteil, der sich lohnt, aber die
+Menge nicht erklärt.
+
+**2. Die Geometrieregeln wird verworfen.** Getestet wurde genau die aus PP4
+nachgeschobene Regel „Höhe ≤ 50 ‰ **und** Rand ≥ 80 ‰ → behalten", ohne dass
+sie im Bogen stand:
+
+| | Regel behält | Regel verwirft |
+|---|---|---|
+| 7 als falsch angeordnet beurteilt | 1 | **6** (86 % erkannt) |
+| 28 als sitzend beurteilt | 6 | **22** (79 % verworfen) |
+| 9 echte Funde darunter | 1 | **8** (89 % verworfen) |
+
+Die Erkennungsquote ist gut, der Preis nicht: die Regel würde nahezu das ganze
+Material mitreißen, auch die Funde, die sie eigentlich schützen soll. Beide
+Schwellen treffen die Sache nicht – gute Boxen haben Randabstände von 1 ‰ bis
+198 ‰ und Höhen von 13 ‰ bis 339 ‰, die sechs falschen liegen mit 1 – 80 ‰
+und 28 – 195 ‰ mitten darin. **Boxplausibilität ist keine Frage der
+Koordinaten**, sondern davon, ob in dem Kasten wirklich eine Zeile Text steht
+(Pixelprofil der Zeile) – und sie betrifft ohnehin nur ein Viertel der
+Markierungen. Die Regel wird nicht umgesetzt.
+
+**3. Der GT-Befund senkt die Fehlalarmquote.** Kreuztabelle der 24
+Fehlalarm-Boxen (Etikett 0):
+
+| | GT stimmt | GT falsch | unklar |
+|---|---|---|---|
+| Box sitzt | **8** echte Fehlalarme | **9** echte Funde | – |
+| Box falsch angeordnet | 5 | 1 | – |
+| unklar | – | – | 1 |
+
+Extrapoliert auf die 66 als Fehlalarm gezählten Boxen ergibt das:
+
+| Kategorie | Zeilen | Anteil | × 66 Boxen |
+|---|---|---|---|
+| Box falsch angeordnet | 6 | 25,0 % | 16,5 |
+| Box sitzt, GT falsch → **echter Fund** | 9 | 37,5 % | 24,8 |
+| Box sitzt, GT stimmt → **echter Fehlalarm** | 8 | 33,3 % | 22,0 |
+| unklar | 1 | 4,2 % | 2,8 |
+
+Und damit die Zahl, um es in Punkt 3 des Zwischenstands ging (Formel wie
+bisher: Fehlalarm = (66 − r) / 95 über die 95 markierten Boxen):
+
+| Annahme | r | Fehlalarm |
+|---|---|---|
+| wie gemessen, nichts korrigiert | 0 | **69,5 %** |
+| GT-Befund als echter Fund gewertet | ≈ 25 | **43,4 %** |
+| dazu die falsch angeordneten ausschließen | ≈ 25 + 14 | **≈ 29 %** |
+
+Der Fehlerbalken bleibt breit: 9 von 24 sind 37,5 % ± 18 Prozentpunkte, für
+`r` heißt das 14 – 38 Boxen und für die Quote **ca. 30 – 55 %**. Die frühere
+Bandbreite 58 – 69,5 % (aus der ersten Stichprobe, `r ≤ 11`) gilt damit als
+überholt; nach unten geht sie, nicht nach oben.
+
+**4. Großschreibung – beobachtet, gemessen, aber nicht der Treiber.** Die
+Sichtung meldete: „Grundsätzlich ist die Großschreibung falsch – oft passen
+die ersten Buchstaben nicht, weil sie groß geschrieben sind oder ‚DEN‘ wird als
+‚den‘ erkannt; in Überschriften gibt es gesperrt Großgeschriebenes oder
+Kapitälchen." Nachgemessen:
+
+- **Wortebene:** 16 der 95 markierten Boxen (17 %) enthalten mindestens ein
+  Wortpaar, das sich nur in der Schreibung unterscheidet – überwiegend
+  Zeilenanfänge (`Danke`/`danke`, `Die`/`die`, `Anzahl`/`anzahl`,
+  `Salzburg`/`salzburg`), dazu eine Box nur mit ß/SS
+  (`große`/`grosse`, `außerordentlich`/`ausserordentlich`).
+- **Streitstelle selbst:** nur 3 von 162 markierten Einheiten (1,9 %)
+  unterscheiden sich allein in der Schreibung. Groß/Klein-Normalisierung ist
+  also billig und räumt rund zwei Prozent der Markierungen weg – sie dreht
+  aber nichts am Bild.
+- **Die GT ist nicht die Quelle:** in 95 von 95 markierten Boxen stimmt der
+  LLM-Text mit dem GT-Text zeichengleich überein. Korpusweit (1304 Boxen)
+  gibt es genau zwei Fälle, in denen beide allein in der Schreibung
+  auseinanderfallen – beide sind Überschriften, die der LLM in Versalien
+  setzt, während die GT Titelschreibung trägt (`FRIEDRICH SALZBURG …` gegen
+  `Friedrich Salzburg …`, Seiten 1229/1326).
+- **Konsequenz:** Groß/Klein gehört in den Textabgleich als Normalisierung
+  (billig), und gesperrte Versalien bzw. Kapitälchen in Überschriften gehören
+  als eigene Schriftklasse in die Schrift-Matching-Arbeit – nicht in den
+  Fehlalarm-Kreislauf.
+
+**5. Konsequenz.** Kein Geometriefilter. Was bleibt, ist (a) die
+Groß/Klein-Normalisierung als kleine Korrektur, (b) der inhaltliche
+Zeilen-Test als eigene Prüfung, falls er sich überhaupt lohnt (ein Viertel der
+Markierungen), und (c) die Erkenntnis, dass rund ein Drittel der „Fehlalarme"
+echte Funde sind: die Quote liegt bei etwa 43 % statt 69,5 %, sobald die
+Etiketten ehrlich umgebucht werden.
 
 ---
 
@@ -1220,7 +1377,11 @@ Phase 0 ──► Phase 1 ──► Phase 2 ──┬──► Phase 3 ──►
   - `tests/test_poc/test_enhance.py` (13 Tests) – Otsu-Schwelle aus dem
     Histogramm, Panelmaße und unverändertes Original von `enhanced.png`, CLI
     samt ehrlichem Überspringen fehlender Seiten.
-  - Zusammen 308 Tests in `tests/test_poc/`, alle ohne DB, ohne Netz und ohne
+  - `tests/test_poc/test_gutachten.py` (16 Tests) – Auswahl der frischen Boxen
+    (gruppiert, ausgeschlossen, seedfest), Bildmaße und Rahmenlage der
+    Seitenansicht, die beiden Urteilsspalten, Blindheit des Bogens (keine
+    Messwerte, kein Filterurteil) und die CLI samt Bildpfaden.
+  - Zusammen 324 Tests in `tests/test_poc/`, alle ohne DB, ohne Netz und ohne
     Tesseract-Binär (`python -m pytest -o addopts="" tests/test_poc`).
 - **Tesseract-Integrationstest** mit einem kleinen, versionierten Bild.
 - **Ground-Truth-Abgleich** (`metrics.py`) läuft als Skript, nicht als Unit-Test
