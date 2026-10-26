@@ -1038,8 +1038,13 @@ Schwelle des Prüfscores.
 - [ ] optional: PDF mit echtem Textlayer via `reportlab` (bereits Dependency)
 
 **Abnahme:** Auf einer Seite finden wir eine bewusst eingebaute Fehlstelle in < 30 Sekunden
-über Overlay + Enhance. – Die Voraussetzung ist erfüllt (beide Bilder liegen je Seite
-nebeneinander), der 30-Sekunden-Durchlauf selbst ist **noch offen** (PP5).
+über Overlay + Enhance. – **Nicht erfüllbar wie formuliert.** Die Fehlstelle existiert
+nirgends sichtbar: `calibrate.build_cases` erzeugt sie mit `plant_with_fallback` in der
+Kandidatin **im Speicher**, nur damit Score und Etikett berechnet werden können. Weder
+`words.json` noch `overlay.png` tragen sie – nachgeprüft für Seite 14: alle 17 Boxen mit
+GT haben `text == gt_text`. Beide Bilder liegen je Seite nebeneinander, die Voraussetzung
+ist also erfüllt, aber es gibt nichts einzufinden. Das Kriterium wurde deshalb umformuliert
+und am 26.10. in PP5 beantwortet, siehe Abschnitt „PP5" unten.
 
 #### Lesbarkeit: `enhanced.png`
 
@@ -1116,15 +1121,16 @@ Phase 3 interessant sind:
 
 ### Phase 5 – Auswertung & Entscheidung *(½–1 Tag)*
 
-| Metrik | Frage |
-|---|---|
-| Wortfehlerrate vorher / nachher Phase 3 | Bringt die Nachprüfung echten Zugewinn? |
-| Precision/Recall der Fehlererkennung (Phase 2) | Lohnt sich die Nachprüfung grundsätzlich? |
-| Anteil „nur Encoding“-Fehler | (geklärt – kein Faktor mehr, siehe Abschnitt 2) |
-| Laufzeit je BBox / je Seite | Skaliert es auf 3.769 Seiten? |
-| Manuelle Sichtung: Overlay korrekt positioniert? | Ist die Darstellung brauchbar? |
+| Metrik | Frage | Stand *(26.10.2026)* |
+|---|---|---|
+| Wortfehlerrate vorher / nachher Phase 3 | Bringt die Nachprüfung echten Zugewinn? | **nicht direkt messbar** – es gibt keine beschriebene Fehlerliste vorher/nachher. Als Surrogat: 9 von 24 beurteilten Markierungen sind echte Textbefunde (37,5 %), 8 echte Fehlalarme, 1 unklar |
+| Precision/Recall der Fehlererkennung (Phase 2) | Lohnt sich die Nachprüfung grundsätzlich? | 0,206 / 0,720 gegen das Ziel 0,60 / 0,70 → **Abnahme nicht erfüllt**; nach dem Gutachten Fehlalarmquote **43 %** statt 69,5 %, also Precision rund 57 % (Bandbreite 45 – 70 %) – besser, aber immer noch weit vom Ziel |
+| Anteil „nur Encoding“-Fehler | (geklärt – kein Faktor mehr, siehe Abschnitt 2) | – |
+| Laufzeit je BBox / je Seite | Skaliert es auf 3.769 Seiten? | **1,2 s je Seite** (63 Seiten in 75,3 s) → rund 75 Minuten für 3 769 Seiten, einfach gerechnet und ohne Parallelisierung |
+| Manuelle Sichtung: Overlay korrekt positioniert? | Ist die Darstellung brauchbar? | **PP5 beantwortet:** Kästen größtenteils passend, die Magenta-Markierung mit 12 von 18 auf Seite 14 viel zu dicht, `enhanced.png` nicht hilfreich – siehe Abschnitt „PP5“ unten |
 
-Ergebnis: **Go / No-Go / Modell-Tausch** als einseitige Entscheidungsvorlage.
+Ergebnis: **Go / No-Go / Modell-Tausch** als einseitige Entscheidungsvorlage →
+`docs/entscheidungsvorlage_textverifikation.md`.
 
 #### Zwischenstand zur Entscheidung *(Rückmeldung 25.10.2026)*
 
@@ -1185,9 +1191,10 @@ Mehrwert in der Sichtung untergeht.
 > mit einem Viertel der Markierungen bestehen, ist aber über die Koordinaten
 > nicht zu fangen.
 
-Damit ist die Entscheidungsvorlage offen für die drei Punkte oben; sie steht,
-sobald PP5 (30-Sekunden-Test) beantwortet ist – die Boxplausibilität ist es
-seit dem Gutachten vom 26.10.
+Damit sind alle drei Punkte oben beantwortet: die Boxplausibilität durch das
+Gutachten vom 26.10., PP5 am selben Tag (Abschnitt unten), Auflage 2 (Datenbank
+und Abfragen) ist die einzige, die noch Arbeit ist. Die Entscheidungsvorlage
+steht in `docs/entscheidungsvorlage_textverifikation.md`.
 
 #### Gutachten: „sitzt die Box auf ihrem Text?" *(Werkzeug zu Punkt 3, 25.10.)*
 
@@ -1336,6 +1343,29 @@ Zeilen-Test als eigene Prüfung, falls er sich überhaupt lohnt (ein Viertel der
 Markierungen), und (c) die Erkenntnis, dass rund ein Drittel der „Fehlalarme"
 echte Funde sind: die Quote liegt bei etwa 43 % statt 69,5 %, sobald die
 Etiketten ehrlich umgebucht werden.
+
+#### PP5 – Sichtung der Darstellung *(26.10.2026)*
+
+Der 30-Sekunden-Test aus Phase 4 ist wie formuliert nicht durchführbar (siehe
+oben: die einzubauende Fehlstelle ist nirgends sichtbar). Ersetzt durch drei
+Fragen an `data/poc/textverify/14/overlay.png` und `14/enhanced.png`, nebeneinander
+geöffnet, ohne dass Messwerte oder Filterurteile im Spiel waren:
+
+| Frage | Ergebnis |
+|---|---|
+| Sitzen die farbigen Kästen auf dem gedruckten Text? | **Größtenteils ja, mit Ausnahmen** – die Geometrie trägt, zweite Bestätigung nach dem Gutachten (28 von 36 Boxen „sitzt") |
+| Ist die Magenta-Markierung ein brauchbarer Hinweis für Fehler suchende? | **Nein, viel zu viele** – auf Seite 14 sind 12 der 18 Boxen markiert (67 %), laufweit 41 % bei Schwelle 0,05. Fast alles ist „auffällig"; ein Finder ist das nicht |
+| Hilft `enhanced.png` (Original / CLAHE / Otsu) beim Lesen? | **Nein** – kein Zugewinn gegenüber dem Original |
+
+**Was das heißt.** Die Positionierung ist gut genug – Punkt 1 des Zwischenstands
+hat damit zwei Belege. Die *Hervorhebung* dagegen hat keine Aussagekraft: 41 %
+Markierungsquote ist eine Schwellenentscheidung, kein Hinweis, und genau der
+Punkt „zu viele Fehlalarme" ist derselbe, den das Gutachten auf 43 % gebracht
+hat. `enhanced.png` gehört aus dem Sichtungsweg gestrichen – es wurde gebaut,
+weil „Lesbarkeit" in Phase 4 als Aufgabe stand; gemessen hat es nichts.
+
+Damit ist die Phase-5-Tabelle vollständig und die Entscheidungsvorlage steht:
+`docs/entscheidungsvorlage_textverifikation.md`.
 
 ---
 
