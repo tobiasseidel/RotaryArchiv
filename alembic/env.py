@@ -1,12 +1,16 @@
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, create_engine
-from sqlalchemy import pool
+from sqlalchemy import engine_from_config, pool
 
 from alembic import context
 
 # Import settings für dynamische DB-URL
 from src.rotary_archiv.config import settings
+
+# add your model's MetaData object here
+# for 'autogenerate' support
+from src.rotary_archiv.core import models  # noqa: F401 - Import für Models
+from src.rotary_archiv.core.database import Base
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -18,12 +22,11 @@ config.set_main_option("sqlalchemy.url", settings.database_url)
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
-
-# add your model's MetaData object here
-# for 'autogenerate' support
-from src.rotary_archiv.core.database import Base
-from src.rotary_archiv.core import models  # noqa: F401 - Import für Models
+    # disable_existing_loggers=False: der Aufruf kann aus main.py (App-Start)
+    # und aus pytest heraus kommen. Mit dem alembic-Standard wuerde er die
+    # bereits angelegten Logger der Anwendung stilllegen -- und damit genau
+    # die Meldung verschlucken, um die es hier geht.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
@@ -71,9 +74,7 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection, target_metadata=target_metadata
-        )
+        context.configure(connection=connection, target_metadata=target_metadata)
 
         with context.begin_transaction():
             context.run_migrations()

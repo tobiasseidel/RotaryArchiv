@@ -1517,3 +1517,86 @@ mit REST-Schaum). Das bräche allerdings die `pytesseract`-Schnittstelle und wü
 3. **Review-Oberfläche:** Overlay und Unsicherheitsmarkierungen in die vorhandene
    BBox-Review einbauen (erst dann Frontend).
 4. **PDF-Export mit Textlayer** über `reportlab` (bereits vorhanden).
+
+---
+
+## 9. Schritt 0+1: Datenbank-Grundlage (27.10.2026)
+
+Vor der Umsetzung (Worttabelle, Schrift-Matching) wurde die Alembic-Kette
+repariert und `bboxes.page_id` befüllt. Beides ist Voraussetzung: ohne Head
+lässt sich keine neue Struktur einführen, und ohne `page_id` muss jede
+Seiten-Abfrage um den Umweg über `ocr_results` machen.
+
+### Befund: die Kette stand still – mit zwei unabhängigen Ursachen
+
+`alembic current` = `a1b2c3d4e5f6`, `alembic heads` = `n0t3s00001`. Nachgewiesen
+durch Nachspielen auf Kopien, nicht vermutet:
+
+| # | Ursache | Betroffen |
+|---|---------|-----------|
+| 1 | `op.add_column` mit Inline-ForeignKey → SQLite `NotImplementedError: No support for ALTER of constraints` | **jede frische Installation** scheitert an `page_id` |
+| 2 | `shared`/`page_id` existierten bereits → `duplicate column name: shared` | Bestands-Instanz scheitert sofort |
+| 3 | `alter_column(nullable=…)` → SQLite `near "ALTER": syntax error` | `ocr_result_id` nicht auf nullable zu bringen |
+| 4 | `main.py` fing den Fehler ab und loggte nur `logger.warning` | Kette hängt **unsichtbar** dauerhaft, alle folgenden Migrationen wirkungslos |
+
+Also weder frische noch bestehende Datenbank erreichten den Head.
+
+**Zweiter, bisher unentdeckter Befund:** `bboxes.ocr_result_id` stand in der
+Bestands-DB auf **NOT NULL**, obwohl das Modell `nullable=True` sagt. `api/notes.py`
+erlaubt aber ausdrücklich eine Notiz *nur* mit `page_id` und ohne `ocr_result_id`
+(validierungsseitig erzwungen) – genau diese Notizart war auf der Bestands-DB
+nicht anlegbar.
+
+### Was geändert wurde
+
+* **`n0t3s00001` idempotent:** vor jedem Schritt werden Spalten und Indizes aus
+  dem Bestand gelesen (`PRAGMA table_info`/`sqlite_master`), nicht aus dem Modell.
+  Vorhandenes wird übersprungen, fehlendes angelegt; `page_id` bewusst **ohne
+  Inline-FK** (SQLite kann das nicht, und SQLite erzwingt Foreign Keys ohnehin
+  nur mit `PRAGMA foreign_keys=ON`, das nirgends gesetzt wird); die
+  Not-NULL-Änderung läuft per `batch_alter_table`.
+* **Neue Migration `p4g3b4ckf1ll`:** `page_id`-Backfill aus
+  `ocr_results.document_page_id` und Nachziehen von `ix_bboxes_review_status`
+  (in `20260321000000` deklariert, im Bestand nie angelegt), plus
+  `ix_bboxes_page_id` als Sicherheitsnetz für den halb angewendeten Zustand.
+  Reihenfolge bewusst: **erst füllen, dann Indizes** – ein Index mitten in
+  100k Updates ist doppelte Arbeit.
+* **`main.py` schluckt nichts mehr:** statt `logger.warning` ein `logger.error`
+  mit Traceback, dazu `MIGRATION_STATUS` (Fehlergrund, angewandte und erwartete
+  Revision, Dauer), das `/health` als `degraded` mit **HTTP 503** meldet.
+  Die App bleibt absichtlich bedienbar – ein abstürzender Startvorgang würde auf
+  der NAS alles lahmlegen, während der Fehler ohnehin nur im Log stünde.
+* **`docker-compose.yml`:** `healthcheck` auf `/health` für `backend`, damit in
+  Portainer „unhealthy" sichtbar wird, statt nur einer Warnzeile im Log.
+* **`alembic/env.py`:** `fileConfig(..., disable_existing_loggers=False)` – der
+  Default würde die Logger der Anwendung (und von pytest) stilllegen, wenn die
+  Migration aus dem App-Start heraus läuft.
+
+### Gemessene Kosten (103.643 Boxen, 322 MB `bboxes`)
+
+| Schritt | Dauer |
+|---|---|
+| Tabellenumbau `ocr_result_id` → nullable | 5,3 s |
+| Backfill `page_id` über Mapping-Tabelle (3.868 Zeilen) | 5,1 s |
+| … dieselbe Abfrage als korrelierte Subquery ohne Mapping | 14,8 s |
+| zwei Indizes anlegen | 0,3 s |
+| **`alembic upgrade head` komplett auf 1:1-Kopie der Live-DB** | **15,5 s** |
+| zweiter Lauf (No-op) | 1,4 s |
+
+* **Einmaligkeit:** `WHERE page_id IS NULL` findet danach fast nichts mehr, der
+  Lauf bleibt auch bei größeren Beständen billig.
+* **Platz:** der Tabellenumbau wächst die DB-Datei um bis zu ~350 MB; das
+  Freigegebene gibt SQLite nicht an das Dateisystem zurück.
+* **Regel präzisiert:** Daten in der Start-Migration nur, wenn sie begrenzt und
+  selbstbeschränkend sind (hier: einmalig, messbar, 15 s). Der Wort-Backfill
+  mit Stundenumfang bleibt ein eigenes, unterbrechbares Kommando.
+* Die **Live-DB lokal wurde nicht angefasst** – alle Messungen liefen auf
+  Kopien. Der nächste App-Start zieht die Kette nach.
+
+### Tests
+
+`tests/test_core/test_migrations.py` (10) baut beide beobachteten Zustaende nach
+(frische DB, halb angewendeter Altbestand mit Daten) und prüft: Head wird
+erreicht, Indices/Nullability repariert, Bestandsdaten überleben den
+Tabellenumbau, `page_id` wird gefüllt, eine Notiz ohne OCR-Bezug ist speicherbar,
+der zweite Lauf ist ein No-op, und `/health` liefert bei Fehler 503 mit Grund.

@@ -4,9 +4,11 @@ FastAPI Hauptanwendung
 
 import logging
 from pathlib import Path
+import time
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -38,10 +40,64 @@ app = FastAPI(
     version="0.1.0",
 )
 
+# Ergebnis des Migrationslaufs beim Start.
+#
+# Die App bleibt auch bei einem Fehlschlag bedienbar (sonst waere ein
+# defekter Alembic-Lauf ein Totalausfall), deshalb steht der Zustand hier,
+# statt die Anwendung abzubrechen. Er wird in /health gemeldet: so sieht
+# man auf der NAS in Portainer, wenn die Kette steckt.
+#
+# Genau das war bisher nicht der Fall: `main.py` loggte einen
+# Migrationsfehler nur als Warnung, waeshalb die Migration n0t3s00001
+# monatelang auf a1b2c3d4e5f6 haengen blieb und alle spaeteren
+# Migrationen wirkungslos blieben -- ohne dass jemand es gesehen haette.
+MIGRATION_STATUS: dict = {
+    "ok": True,
+    "error": None,
+    "applied": None,
+    "head": None,
+    "duration_s": None,
+}
+
+
+def _migration_versions(cfg) -> tuple[str | None, str | None]:
+    """Angewandte und erwartete Revisions-ID -- reine Diagnose.
+
+    Fängt alles ab: Der Zustand darf nie den eigentlichen Fehler einer
+    fehlgeschlagenen Migration verdecken, und ``cfg`` fehlt, wenn schon der
+    Aufbau der Konfiguration scheiterte.
+
+    Der angewandte Stand wird immer gelesen, auch ohne ``cfg`` -- nur die
+    erwartete Head-Revision braucht das Migrationsverzeichnis.
+    """
+    from sqlalchemy import create_engine, text
+
+    head = None
+    try:
+        if cfg is not None:
+            from alembic.script import ScriptDirectory
+
+            head = ScriptDirectory.from_config(cfg).get_current_head()
+        engine = create_engine(Settings().database_url)
+        try:
+            with engine.connect() as conn:
+                applied = conn.execute(
+                    text("SELECT version_num FROM alembic_version")
+                ).scalar()
+        finally:
+            engine.dispose()
+        return applied, head
+    except Exception:
+        # Tabelle oder Datenbank nicht erreichbar: dann ist "unbekannt"
+        # die ehrliche Antwort, kein Grund, den Startvorgang zu verlassen.
+        return None, head
+
 
 @app.on_event("startup")
 async def run_pending_migrations():
     """Prüft und führt ausstehende Alembic-Migrationen beim Start aus."""
+    start = time.perf_counter()
+    cfg = None
     try:
         from alembic.command import upgrade
         from alembic.config import Config
@@ -52,12 +108,31 @@ async def run_pending_migrations():
             cfg = Config(str(alembic_cfg))
             cfg.set_main_option("script_location", str(project_root / "alembic"))
             upgrade(cfg, "head")
-            logger.info("Alembic-Migrationen erfolgreich ausgeführt")
+        MIGRATION_STATUS["applied"], MIGRATION_STATUS["head"] = _migration_versions(cfg)
+        if cfg is None:
+            logger.warning(
+                "alembic.ini nicht gefunden -- Migrationen wurden nicht geprüft, "
+                "Datenbankstand: %s",
+                MIGRATION_STATUS["applied"],
+            )
+        else:
+            logger.info(
+                "Alembic-Migrationen erfolgreich ausgeführt (Stand %s)",
+                MIGRATION_STATUS["applied"],
+            )
     except Exception as e:
-        logger.warning(f"Alembic-Migration übersprungen: {e}")
-        import traceback
-
-        logger.warning(f"Alembic-Fehler Details: {traceback.format_exc()}")
+        MIGRATION_STATUS["ok"] = False
+        MIGRATION_STATUS["error"] = f"{type(e).__name__}: {e}"
+        MIGRATION_STATUS["applied"], MIGRATION_STATUS["head"] = _migration_versions(cfg)
+        # absichtlich ERROR mit Traceback statt einer stillen Warnung:
+        # eine nicht angewendete Migration laesst die App sonst gegen ein
+        # halbes Schema weiterarbeiten, ohne dass es jemand bemerkt.
+        logger.error(
+            "Alembic-Migration FEHLGESCHLAGEN -- Datenbank und Code passen "
+            "nicht zusammen, /health meldet 503. Details:",
+            exc_info=True,
+        )
+    MIGRATION_STATUS["duration_s"] = round(time.perf_counter() - start, 2)
 
     # Admin-Benutzer erstellen falls nicht vorhanden
     try:
@@ -145,4 +220,17 @@ async def root():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    """Liveness/Readiness: meldet auch den Zustand des Migrationslaufs.
+
+    ``status: degraded`` mit HTTP 503, wenn die Datenbank-Migration beim
+    Start fehlgeschlagen ist -- der Container laeuft dann zwar weiter, ist
+    aber als ungesund markiert und im Log steht der Traceback.
+    """
+    ok = MIGRATION_STATUS["ok"]
+    payload = {
+        "status": "ok" if ok else "degraded",
+        "migrations": dict(MIGRATION_STATUS),
+    }
+    if ok:
+        return payload
+    return JSONResponse(payload, status_code=503)
