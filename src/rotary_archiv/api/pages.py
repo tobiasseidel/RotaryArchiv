@@ -46,6 +46,7 @@ from src.rotary_archiv.core.models import (
     Story,
 )
 from src.rotary_archiv.core.permissions import Permissions
+from src.rotary_archiv.services import word_search
 from src.rotary_archiv.services.page_regions_service import (
     PageViewerNotFoundError,
     _load_bbox_data,
@@ -57,6 +58,7 @@ from src.rotary_archiv.utils.bbox_reading_order import sort_bboxes_reading_order
 from src.rotary_archiv.utils.file_handler import get_file_path
 from src.rotary_archiv.utils.image_utils import deskew_image, detect_skew_angle
 from src.rotary_archiv.utils.ocr_result_loading import (
+    best_ocr_results_with_bbox_for_pages,
     get_best_ocr_result_with_bbox_for_page,
 )
 from src.rotary_archiv.utils.pdf_export import (
@@ -725,6 +727,26 @@ def _page_search_hits(
     return hits
 
 
+def _leere_suche(term: str, quelle: str, schluessel: list[str]) -> PageSearchResponse:
+    """Antwort ohne Treffer, aber mit Angabe des beschrittenen Wegs.
+
+    Ein Suchbegriff ohne Treffer ist keine Ausnahme, sondern Normalfall -- und
+    auch dann soll zu sehen sein, welcher Weg gegangen wurde, sonst ist
+    „keine Treffer" nicht von „Worttabelle leer, Fallback liefert nichts"
+    zu unterscheiden.
+    """
+    return PageSearchResponse(
+        q=term,
+        total_pages=0,
+        total_hits=0,
+        truncated=False,
+        pages=[],
+        hits=[],
+        quelle=quelle,
+        schluessel=schluessel,
+    )
+
+
 @router.get("/search", response_model=PageSearchResponse)
 def search_pages_for_viewer(
     q: str = Query(
@@ -744,23 +766,40 @@ def search_pages_for_viewer(
     Trefferliste mit Admin-Region-ID für den Box-Fokus.
     """
     term = q.strip()
-    pattern = f"%{term}%"
+    # Zwei Wege, und der benutzte wird im Response mitgeliefert: der Index
+    # durchsucht bboxes.text (LLM-Boxtext), der Rueckfall ilike durchsucht
+    # ocr_results.text (Tesseract). Wer nur eine Trefferzahl sieht, kann nicht
+    # beurteilen, welche Quelle dahintersteht.
+    treffer = word_search.suche(db, term)
 
-    ocr_match = (
-        db.query(OCRResult.id)
-        .filter(
-            OCRResult.document_page_id == DocumentPage.id,
-            OCRResult.text.ilike(pattern),
+    if treffer.quelle == word_search.QUELLE_INDEX:
+        # page_ids stehen fest; die Seiten werden weiter unten ohnehin gebraucht
+        # (Titel, Vorschau, OCR-Metadaten).
+        total_pages = len(treffer.page_ids)
+        if not total_pages:
+            return _leere_suche(term, treffer.quelle, treffer.schluessel)
+        base = (
+            db.query(DocumentPage, Document)
+            .join(Document, DocumentPage.document_id == Document.id)
+            .filter(DocumentPage.id.in_(treffer.page_ids))
         )
-        .exists()
-    )
-    base = (
-        db.query(DocumentPage, Document)
-        .join(Document, DocumentPage.document_id == Document.id)
-        .filter(or_(DocumentPage.ocr_text.ilike(pattern), ocr_match))
-    )
+    else:
+        pattern = f"%{term}%"
+        ocr_match = (
+            db.query(OCRResult.id)
+            .filter(
+                OCRResult.document_page_id == DocumentPage.id,
+                OCRResult.text.ilike(pattern),
+            )
+            .exists()
+        )
+        base = (
+            db.query(DocumentPage, Document)
+            .join(Document, DocumentPage.document_id == Document.id)
+            .filter(or_(DocumentPage.ocr_text.ilike(pattern), ocr_match))
+        )
+        total_pages = base.count()
 
-    total_pages = base.count()
     rows = base.order_by(*_PAGE_SORTS["document"]).limit(limit).all()
     page_ids = [page.id for page, _ in rows]
 
@@ -798,6 +837,9 @@ def search_pages_for_viewer(
             .all()
         ):
             ocr_texts.setdefault(pid, []).append(text)
+    # Bündelt statt je Seite eine Abfrage: sonst sind bei 500 Trefferseiten
+    # 500 SELECTs, die den Suchindex (61 ms) um Faktor 25 übertönen.
+    beste_ocr = best_ocr_results_with_bbox_for_pages(db, page_ids)
 
     units_by_page = _page_units_map(db)
 
@@ -807,7 +849,7 @@ def search_pages_for_viewer(
         page_hits = _page_search_hits(
             page,
             term,
-            get_best_ocr_result_with_bbox_for_page(db, page.id),
+            beste_ocr.get(page.id),
             ocr_texts.get(page.id, []),
         )
         hits.extend(PageSearchHit(**hit) for hit in page_hits)
@@ -841,6 +883,8 @@ def search_pages_for_viewer(
         truncated=total_pages > len(rows),
         pages=entries,
         hits=hits,
+        quelle=treffer.quelle,
+        schluessel=treffer.schluessel,
     )
 
 

@@ -50,7 +50,25 @@ const contextTitle = ref('')
 const hits = ref([])
 const hitsTotal = ref(0)
 const searchTruncated = ref(false)
+// Welcher Suchweg beschritten wurde. Steht bewusst im Response, weil die zwei
+// Wege verschiedene Quellen durchsuchen -- eine Trefferzahl ohne Herkunft
+// lässt sich nicht beurteilen.
+const suchQuelle = ref('')
+const suchSchluessel = ref([])
 const hitByPage = computed(() => new Map(hits.value.map(h => [h.page_id, h])))
+
+const QUELLE_LABEL = {
+  index: 'Wortindex',
+  ilike: 'Teilstringsuche (ohne Wortindex)',
+  leer: 'kein verwertbarer Suchbegriff'
+}
+const suchWegLabel = computed(() => {
+  if (!suchQuelle.value) return ''
+  const name = QUELLE_LABEL[suchQuelle.value] || suchQuelle.value
+  return suchQuelle.value === 'index' && suchSchluessel.value.length
+    ? `${name} · Schlüssel ${suchSchluessel.value.join(' + ')}`
+    : name
+})
 
 const hitIndex = computed(() => {
   const raw = Number(route.query.hit)
@@ -73,7 +91,8 @@ const contextCountLabel = computed(() => {
     const where = searchTruncated.value
       ? `auf den ersten ${loaded} von ${total.value} Seiten`
       : `auf ${loaded} ${loaded === 1 ? 'Seite' : 'Seiten'}`
-    return `${hitsTotal.value} Treffer ${where}`
+    const weg = suchWegLabel.value ? ` · ${suchWegLabel.value}` : ''
+    return `${hitsTotal.value} Treffer ${where}${weg}`
   }
   if (context.value.type === 'unit') return `${total.value} Seiten in dieser Unit`
   if (context.value.type === 'story') {
@@ -194,6 +213,8 @@ async function loadSearchContext() {
   hitsTotal.value = data.total_hits || 0
   total.value = data.total_pages || 0
   searchTruncated.value = !!data.truncated
+  suchQuelle.value = data.quelle || ''
+  suchSchluessel.value = data.schluessel || []
 }
 
 function loadMore() {

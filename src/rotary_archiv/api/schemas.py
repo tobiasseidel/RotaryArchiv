@@ -446,6 +446,13 @@ class PageSearchResponse(BaseModel):
     truncated: bool = False  # total_pages > gelieferte Seiten
     pages: list[PageSearchPage]
     hits: list[PageSearchHit]
+    # Welcher Weg beschritten wurde: "index" (Worttabelle, ganze Woerter aus
+    # bboxes.text) oder "ilike" (Teilstring ueber ocr_results.text, solange
+    # die Worttabelle leer ist). Bewusst im Response, weil die zwei Wege
+    # verschiedene Quellen durchsuchen -- eine Trefferzahl ohne Herkunft laesst
+    # sich nicht beurteilen.
+    quelle: str = "unbekannt"
+    schluessel: list[str] = []  # normalisierte Suchschluessel des Indexwegs
 
 
 class PageViewerRegion(BaseModel):
