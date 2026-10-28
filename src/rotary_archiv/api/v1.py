@@ -11,14 +11,9 @@ from sqlalchemy import desc, nullslast
 from sqlalchemy.orm import Session
 
 from src.rotary_archiv.core.database import get_db
-from src.rotary_archiv.core.models import (
-    BBox,
-    DocumentPage,
-    DocumentUnit,
-    OCRResult,
-    Story,
-)
+from src.rotary_archiv.core.models import DocumentUnit, Story
 from src.rotary_archiv.services import page_regions_service, search_service
+from src.rotary_archiv.services.note_locations import note_orte
 from src.rotary_archiv.services.page_regions_service import (
     PageRegionsNotFoundError,
 )
@@ -252,43 +247,38 @@ def get_public_story(slug: str, db: Session = Depends(get_db)):
             status_code=status.HTTP_404_NOT_FOUND, detail="Story nicht gefunden"
         )
 
-    def _resolve_note_source(bbox: BBox) -> dict:
-        """Ermittelt Document-/Page-Info für eine als Quelle verknüpfte BBox."""
+    # Eine Abfrage fuer alle Quellen, nicht drei je Note (siehe note_locations).
+    bboxes = [bbox for bbox in (story.notes or []) if bbox.note_text]
+    orte = note_orte(db, bboxes)
+    dokumente = {ort.document_id for ort in orte.values() if ort.document_id}
+    units_by_document: dict[int, int] = {}
+    if dokumente:
+        units_by_document = dict(
+            db.query(DocumentUnit.document_id, DocumentUnit.id)
+            .filter(DocumentUnit.document_id.in_(dokumente))
+            .all()
+        )
+
+    sources = []
+    for bbox in bboxes:
+        ort = orte[bbox.id]
         info = {
             "id": bbox.id,
             "note_text": bbox.note_text,
             "note_author": bbox.note_author,
         }
-        ocr_result = (
-            db.query(OCRResult).filter(OCRResult.id == bbox.ocr_result_id).first()
-        )
-        if not ocr_result or not ocr_result.document_page_id:
-            return info
-        page = (
-            db.query(DocumentPage)
-            .filter(DocumentPage.id == ocr_result.document_page_id)
-            .first()
-        )
-        if not page:
-            return info
-        info["document_id"] = page.document_id
-        info["page_number"] = page.page_number
-        unit = (
-            db.query(DocumentUnit)
-            .filter(DocumentUnit.document_id == page.document_id)
-            .first()
-        )
-        if unit:
-            info["document_unit_id"] = unit.id
+        if ort.page_id is None:
+            # Wie bisher: ohne Seitenbezug keine Quellenangaben, und auch kein
+            # Ausschnitt -- der gehoert zu einer Seite, die wir nicht kennen.
+            sources.append(SourceNote(**info))
+            continue
+        info["document_id"] = ort.document_id
+        info["page_number"] = ort.page_number
+        if ort.document_id in units_by_document:
+            info["document_unit_id"] = units_by_document[ort.document_id]
         if bbox.bbox:
             info["bbox"] = bbox.bbox
-        return info
-
-    sources = [
-        SourceNote(**_resolve_note_source(bbox))
-        for bbox in (story.notes or [])
-        if bbox.note_text
-    ]
+        sources.append(SourceNote(**info))
 
     return StoryPublicDetail(
         id=story.id,

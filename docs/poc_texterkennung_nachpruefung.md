@@ -1683,3 +1683,80 @@ Wiederanlauf, Wiederholungsfenster, Trockenlauf und Reset ab;
 `tests/test_core/test_migrations.py` (12) umfasst die `words`-Migration samt
 Downgrade; `tests/test_poc/test_clean_text.py` (26) laeuft unveraendert ueber
 die re-exportierten Funktionen.
+
+## 11. Schritt 3: Abfragen aufräumen (28.10.2026)
+
+Vor der eigentlichen Sucharbeit wurden die verdächtigen Stellen aus der
+Entscheidungsvorlage geprüft – **N+1-Queries, `limit:500`, `q`-Suche**. Das
+Ergebnis ist uneinheitlich und soll hier so stehen, wie es gemessen wurde.
+
+### Der N+1 ist ein Defekt, kein Engpass
+
+`/api/stories/{id}` und `/api/v1/stories/{slug}` lösten pro verknüpfter Note
+zwei bis drei Abfragen auf (`BBox` → `OCRResult` → `DocumentPage` →
+`DocumentUnit`). Das ist jetzt `services/note_locations.py`: **höchstens zwei
+Statements für beliebig viele Notes**, über `bboxes.page_id` aus Schritt 1.
+
+Aber: die DB enthält **4 Stories, davon 1 mit einer einzigen Note**. Vorher
+3 Abfragen, nachher 2. Gemessen wurde die Abfragezahl, nicht die Laufzeit –
+denn Laufzeit wäre hier ein Scheinbeweis gewesen. Der Wert liegt darin, dass
+der Code mit wachsendem Bestand nicht quadratic wird.
+
+Die Rückfallebene über `ocr_results` bleibt erhalten und ist getestet:
+`page_id` ist nullable, persönliche Notizen ohne OCR-Bezug haben keine, und
+die Migration kann auf einer Bestands-Instanz fehlschlagen. Ohne Rückfallebene
+würde dann jede Note ihre Seitenangabe verlieren, ohne dass jemandem eine
+Meldung auffiele.
+
+Drei Tests zählen die Statements über einen SQLAlchemy-Event-Listener. Sie
+mussten die Boxen erst frisch laden: nach `commit()` sind ORM-Objekte
+abgelaufen, und jeder Attributzugriff lädt einzeln nach – das wäre eine N+1
+in der Messtrecke, nicht in der Funktion.
+
+### Die Suche ist nicht langsam – die Datenmenge ist es
+
+`/api/pages/search` (`V05Search.vue` verlinkt „Volltext-Treffer im
+Admin-Viewer") sucht per `ilike '%…%'` über 3.868 OCR-Texte:
+
+| Begriff | `ilike` | Wort-Index `normalized = …` | Treffer `ilike` | Treffer Index |
+|---|---|---|---|---|
+| klee | 38 ms | 0,07 ms | 21 | 8 |
+| club | 34 ms | 6,1 ms | 1725 | 1120 |
+| dresden | 34 ms | 14,5 ms | 2598 | 2517 |
+| verein | 37 ms | 0,09 ms | 378 | 50 |
+| präsident | 32 ms | 8,0 ms | 1679 | 1378 |
+
+**34 ms sind in Ordnung.** Die erwartete „ganze DB als JSON"-Katastrophe tritt
+nicht ein, weil `LIMIT 300` schon greift. Der teure Teil ist die
+**Datenmenge**: für 300 Trefferseiten lädt der Endpunkt den vollständigen
+OCR-Text – gemessen **0,8–1,1 Mio Zeichen ≈ 1 MB JSON pro Suche**, nur um
+Snippets anzuzeigen.
+
+Zwei Nebenbefunde, die vor einer Umstellung bekannt sein müssen:
+
+* **Der Index und `ilike` durchsuchen verschiedene Korpora.** Der Index sucht
+  in `bboxes.text` (LLM-Boxtext), `ilike` in `ocr_results.text` (Tesseract).
+  Bei „club": 1725 bzw. 1733 Seiten – **152 nur per `ilike`, 160 nur per
+  Index**. Keine Messungenauigkeit, zwei Textquellen. Für den Reviewer ist
+  `bboxes.text` die richtige, denn genau die wird im Viewer angezeigt.
+* **`GLOB` nutzt den Index, `LIKE` nicht.** `EXPLAIN QUERY PLAN` liefert bei
+  `GLOB 'klee*'` → `SEARCH words USING INDEX`, bei `LIKE 'klee%'` →
+  `SCAN words`. Prefix-Suche ist damit indexfähig – nur nicht über `LIKE`.
+
+### Was nicht der Engpass war
+
+| Verdacht | Befund |
+|---|---|
+| `erschliessung_overview` fünf `.all()` ohne Limit | 62 Boxen gesamt, 0,2 ms |
+| `v1.py` `list_public_stories` ohne Limit | 4 Stories |
+| `/entities` N+1 gegen den Triplestore | 24 Aufrufe – der einzige Punkt mit Potenzial, aber Triplestore, nicht SQLite |
+
+Die Datenbank ist für den Listendurchgang **nicht** der Engpass. Die einzigen
+großen Tabellen (`bboxes` 103k, `words` 2,6 Mio) werden nirgends vollständig
+gelesen. Die Worttabelle bleibt berechtigt – sie beantwortet eine andere
+Frage („wo kommt dieses Wort vor"), nicht die („wie lange dauert eine Liste").
+
+### Tests
+
+`tests/test_services/test_note_locations.py` (9) deckt beide Auflösungswege,
+Notizen ohne jeden Seitenbezug, unbekannte `page_id` und die Abfragezahl ab.

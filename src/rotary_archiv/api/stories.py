@@ -13,38 +13,28 @@ from src.rotary_archiv.api.schemas import (
     StoryUpdate,
 )
 from src.rotary_archiv.core.database import get_db
-from src.rotary_archiv.core.models import BBox, DocumentPage, OCRResult, Story
+from src.rotary_archiv.core.models import BBox, Story
 from src.rotary_archiv.core.permissions import Permissions
+from src.rotary_archiv.services.note_locations import note_orte
 
 router = APIRouter(prefix="/api/stories", tags=["stories"])
 
 
 def _story_to_detail(story: Story, db: Session) -> StoryDetail:
     """Hilfsfunktion: Story + Notes → StoryDetail"""
+    bboxes = story.notes or []
+    # Eine Abfrage fuer alle Notes, nicht zwei je Note (siehe note_locations).
+    orte = note_orte(db, bboxes)
     notes: list[NoteRef] = []
-    for bbox in story.notes or []:
-        page_id = None
-        doc_id = None
-        if bbox.ocr_result_id:
-            ocr_result = (
-                db.query(OCRResult).filter(OCRResult.id == bbox.ocr_result_id).first()
-            )
-            if ocr_result and ocr_result.document_page_id:
-                page = (
-                    db.query(DocumentPage)
-                    .filter(DocumentPage.id == ocr_result.document_page_id)
-                    .first()
-                )
-                if page:
-                    page_id = page.id
-                    doc_id = page.document_id
+    for bbox in bboxes:
+        ort = orte[bbox.id]
         notes.append(
             NoteRef(
                 id=bbox.id,
                 note_text=bbox.note_text,
                 note_author=bbox.note_author,
-                page_id=page_id,
-                document_id=doc_id,
+                page_id=ort.page_id,
+                document_id=ort.document_id,
             )
         )
     return StoryDetail(
