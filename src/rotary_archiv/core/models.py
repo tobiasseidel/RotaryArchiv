@@ -460,6 +460,13 @@ class BBox(Base):
         index=True,
     )
 
+    # Fortschrittsmarke des Wort-Backfills (Tabelle `words`): wann der Text
+    # dieser Box in einzelne Woerter zerlegt wurde. NULL = noch nicht erledigt.
+    # Die Marke macht den Lauf wiederholbar und unterbrechbar, ohne eine
+    # Zusatztabelle: `WHERE words_extracted_at IS NULL` ist die einzige Frage,
+    # die der Lauf sich vor jedem Fenster stellt.
+    words_extracted_at = Column(DateTime, nullable=True)
+
     # Timestamps
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
 
@@ -490,6 +497,48 @@ class BBox(Base):
             result["note_text"] = self.note_text
             result["note_created_at"] = self.note_created_at
         return result
+
+
+class Word(Base):
+    """Ein Wort einer Bounding Box -- die durchsuchbare Form des Box-Textes.
+
+    ``bboxes.text`` ist der LLM-Text je Box, im Bestand groessenordnungs-
+    maessig 27 Woerter pro Box. Diese Tabelle macht daraus einzelne Zeilen,
+    damit die Suche nach einem Wort ueber einen Index laeuft, statt 103.643
+    Textfelder zu scannen. Gemessen auf der Test-Instanz: 0,05-0,10 ms je
+    Abfrage gegen 188 ms fuer den heutigen Weg (alle Boxen lesen und in
+    Python filtern).
+
+    Die Wort-Geometrie (x/y/Breite/Hoehe je Wort) steht hier **nicht**: sie
+    kommt in einer zweiten Stufe nachgelagert, sobald dieser Textindex steht.
+    Sie braucht Tesseract-Laeufe ueber alle Seiten und ist damit der
+    deutlich teuerere Teil -- deshalb vorher die Frage beantworten, ob der
+    Textindex allein den Nutzen bringt.
+    """
+
+    __tablename__ = "words"
+
+    id = Column(Integer, primary_key=True)
+    bbox_id = Column(
+        Integer,
+        ForeignKey("bboxes.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    page_id = Column(
+        Integer,
+        ForeignKey("document_pages.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # Reihenfolge innerhalb der Box, 0-basiert. Bewusst `ord` und nicht
+    # `order`: das ist ein reserviertes SQL-Wort.
+    ord = Column(Integer, nullable=False)
+    text = Column(Text, nullable=False)  # Rohtext des Wortes
+    normalized = Column(Text, nullable=False, index=True)  # Suchschluessel
+
+    def __repr__(self) -> str:
+        return f"<Word(id={self.id}, bbox_id={self.bbox_id}, text='{self.text}')>"
 
 
 class OCRJob(Base):

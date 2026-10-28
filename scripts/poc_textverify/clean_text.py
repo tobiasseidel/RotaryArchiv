@@ -31,7 +31,6 @@ from __future__ import annotations
 import argparse
 import html
 import json
-import re
 import sys
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -41,6 +40,11 @@ from PIL import Image
 from scripts.poc_textverify.dataset import ROOT
 from scripts.poc_textverify.wordloc import load_page_image
 
+# Wortzerlegung und Vergleichsschluessel liegen bewusst im Produktiv-Code:
+# die Wort-Tabelle `words` speichert denselben Schluessel, den dieser PoC
+# prueft. Wer die eine Seite aendert, aendert automatisch die andere.
+from src.rotary_archiv.utils.textnorm import normalize_word, split_words
+
 OUT_DIR = Path(ROOT / "data" / "poc" / "textverify")
 
 # Originalbild der Seite. JPEG statt PNG, weil die Datei nur Untergrund ist
@@ -48,38 +52,7 @@ OUT_DIR = Path(ROOT / "data" / "poc" / "textverify")
 PAGE_IMAGE = "page.jpg"
 PAGE_IMAGE_QUALITY = 92
 
-_WS = re.compile(r"\s+")
-
-
 # -------------------------------------------------------------- Zuordnung
-
-
-def normalize_word(text: str) -> str:
-    """Vergleichsschluessel eines Wortes: nur Buchstaben und Ziffern.
-
-    ``CLUB·DRESDEN``, ``CLUB-DRESD`` und ``club dresden`` ergeben denselben
-    Schluessel -- genau das ist der Unterschied, den das Alignment zwischen
-    LLM und Tesseract aufloesen soll, ohne dass Satzzeichen stoeren.
-    """
-    return "".join(ch.lower() for ch in (text or "") if ch.isalnum())
-
-
-def split_words(text: str) -> list[str]:
-    """Lerntext in Woerter zerlegt -- Rohtext bleibt, nur getrennt.
-
-    Zeilenumbrueche sind Wortgrenzen, und fuehrende ``#`` der Markdown-
-    Ueberschrift werden abgezogen: die stehen im Scan nirgends und wuerden
-    als eigenes Wort eine Box wegfangen.
-    """
-    if not text:
-        return []
-    words: list[str] = []
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        line = line.lstrip()
-        while line.startswith("#"):
-            line = line[1:]
-        words.extend(w for w in _WS.split(line.strip()) if w)
-    return words
 
 
 def map_llm_words(

@@ -227,6 +227,40 @@ class TestBeobachteterAltbestand:
         assert row["ocr_result_id"] is None
 
 
+class TestWortTabelle:
+    """Schema der durchsuchbaren Wort-Zeilen (Schritt 2)."""
+
+    def test_tabelle_marke_und_indizes_sind_da(self, mig):
+        cfg, db = mig
+        command.upgrade(cfg, "head")
+
+        s = _schema(db)
+        assert "words" in s["spalten"]
+        assert set(s["spalten"]["words"]) >= {
+            "id",
+            "bbox_id",
+            "page_id",
+            "ord",
+            "text",
+            "normalized",
+        }
+        assert "words_extracted_at" in s["spalten"]["bboxes"]
+        assert {"ix_words_normalized", "ix_words_bbox_id", "ix_words_page_id"} <= s[
+            "indizes"
+        ]
+
+    def test_downgrade_nimmt_tabelle_und_marke_weg(self, mig):
+        cfg, db = mig
+        command.upgrade(cfg, "head")
+
+        command.downgrade(cfg, "p4g3b4ckf1ll")
+
+        s = _schema(db)
+        assert "words" not in s["spalten"]
+        assert "words_extracted_at" not in s["spalten"]["bboxes"]
+        assert _version(db) == "p4g3b4ckf1ll"
+
+
 class TestIdempotenz:
     """Ein zweiter Lauf darf weder Fehler werfen noch Daten anfassen."""
 

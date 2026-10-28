@@ -1600,3 +1600,86 @@ nicht anlegbar.
 erreicht, Indices/Nullability repariert, Bestandsdaten überleben den
 Tabellenumbau, `page_id` wird gefüllt, eine Notiz ohne OCR-Bezug ist speicherbar,
 der zweite Lauf ist ein No-op, und `/health` liefert bei Fehler 503 mit Grund.
+
+## 10. Schritt 2: Worttabelle `words` (28.10.2026)
+
+Die DB-Auflage aus der Entscheidungsvorlage („eine ordentliche Datenbank, die
+gut performt, brauchen wir, wenn wir Woerter identifizieren"): Wort-Zeilen mit
+Vergleichsschluessel, belastbar indiziert.
+
+### Was gebaut wurde
+
+* **`src/rotary_archiv/utils/textnorm.py`** – `normalize_word` und `split_words`
+  aus dem PoC herausgehoben und zur Produktiv-Quelle gemacht; `clean_text.py`
+  importiert und re-exportiert sie. Damit benutzt der Prueflauf **denselben
+  Schluessel** wie der Suchindex – sonst sucht die DB nach „clubdresden" und
+  der Prueflauf prueft „CLUB-DRESDEN", und der Unterschied faellt erst beim
+  Kunden auf.
+* **Tabelle `words`** (`id`, `bbox_id` CASCADE, `page_id` SET NULL, `ord`,
+  `text`, `normalized`; drei Indizes) plus `bboxes.words_extracted_at` als
+  Fortschrittsmarke. Keine Zusatztabelle: die Marke sagt an einem Datensatz,
+  ob er fertig ist, und `WHERE words_extracted_at IS NULL` ist ein
+  Index-Scan, keine Tabelle mit offen/zu.
+* **`python -m src.rotary_archiv.ocr.word_backfill`** – Fensterweise (1000
+  Boxen je Transaktion), **DELETE + INSERT je Fenster**, danach Commit. Ein
+  abgebrochener Lauf laesst keine halben Fenster stehen, und ein
+  wiederholtes Fenster schreibt nicht doppelt.
+* Quelle ist `bboxes.text` (LLM-Boxtext), **nicht** `ocr_results.bbox_data`.
+  Die 331 MB JSON bleiben unberuehrt.
+
+### Gemessene Kosten (1:1-Kopie der Live-DB, SQLite 3.45.1)
+
+| Schritt | Dauer |
+|---|---|
+| `alembic upgrade head` (Tabelle + Spalte + drei Indizes) | 9,8 s |
+| erster Wort-Backfill: 103.643 Boxen → 2.642.924 Zeilen | 43,9 s |
+| zweiter Lauf (nichts offen) | 1,5 s |
+| `ANALYZE` nach dem Lauf | in den 43,9 s enthalten |
+| **Platz: `words` + drei Indizes** | **163,7 MB** (65 B/Zeile) |
+
+* Verwerfungsquote: **7,6 %** der Tokens haben keinen Vergleichsschluessel
+  (nur Satzzeichen) und werden nicht geschrieben; `ord` bleibt trotzdem
+  lueckenlos, damit die Lesereihenfolge des Prueflaufs erhalten bleibt.
+* **9.069 markierte Boxen ohne Wortzeilen** – erwartet (leerer Text oder nur
+  Satzzeichen), kein Fehler. 0 Boxen ohne Marke.
+* Platz auf der Live-DB: die Datei waechst um bis zu ~164 MB, aber die
+  1016 MB sind bereits vorher da -- die 350 MB des Tabellenumbaus aus Schritt 1
+  haben freie Seiten hinterlassen, die der Wort-Aufbau auffuellt.
+* **Live-DB lokal wurde nicht angefasst.** Alle Zahlen stammen von der Kopie.
+
+### Suchzeit: Index gegen Vollscan
+
+Fünf Wiederholungen, Median, gleiche Datei, gleicher Prozess:
+
+| Abfrage | Dauer |
+|---|---|
+| `WHERE normalized = 'club'` (Index) | **0,043 ms** |
+| `WHERE normalized = 'klee'` (5 Treffer) | 0,036 ms |
+| `WHERE normalized = 'xyzq'` (0 Treffer) | 0,034 ms |
+| `WHERE text LIKE 'klee%'` (Praefix, Index moeglich) | 182 ms |
+| `WHERE text LIKE '%klee%'` (Vollscan) | 195 ms |
+| alle 2,64 Mio Woerter, nur `text` | 1.323 ms |
+| alle 2,64 Mio Woerter, `SELECT *` | 3.772 ms |
+| alle 103.643 Boxtexte (das bisherige Vorgehen) | 146 ms |
+| Woerter einer Seite über `page_id` | 0,087 ms |
+
+`EXPLAIN QUERY PLAN` bestaetigt den Index: `SEARCH words USING INDEX
+ix_words_normalized (normalized=?)`.
+
+Zum Einordnen: **der Suchpfad fuer „dieses Wort kommt wo vor" ist 30.000 bis
+90.000 mal schneller als jeder Scan**, und `LIKE` mit Praefix gewinnt nichts,
+weil SQLite den Text-Index nur fuer `BETWEEN`-Formen nutzt. Die bisherige
+Moeglichkeit -- alle Boxtexte lesen und im Browser filtern -- kostet allein
+im DB-Teil 146 ms, dazu kommt JSON-Transfer und Filterarbeit im Client.
+
+`dbstat` ist in diesem SQLite-Build nicht enthalten; die Groesse wurde
+gemessen, indem `words` mit seinen Indizes in eine leere Datei kopiert und
+deren Groesse gewogen wurde.
+
+### Tests
+
+`tests/test_ocr/test_word_backfill.py` (12) deckt Zerlegung, No-op,
+Wiederanlauf, Wiederholungsfenster, Trockenlauf und Reset ab;
+`tests/test_core/test_migrations.py` (12) umfasst die `words`-Migration samt
+Downgrade; `tests/test_poc/test_clean_text.py` (26) laeuft unveraendert ueber
+die re-exportierten Funktionen.
