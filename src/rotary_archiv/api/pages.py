@@ -772,6 +772,15 @@ def search_pages_for_viewer(
     # beurteilen, welche Quelle dahintersteht.
     treffer = word_search.suche(db, term)
 
+    if treffer.quelle == word_search.QUELLE_LEER:
+        # Ausdruecklich abfangen. `leer` heisst: aus dem Begriff ist kein
+        # Vergleichsschluessel gewinnbar (z.B. "..."). Faellt er stattdessen
+        # in den ilike-Zweig, sucht dieser nach dem Teilstring "%...%" und
+        # liefert 185 Seiten -- eine Trefferliste fuer etwas, das gar kein
+        # Suchbegriff ist. Der Dienst liefert hier korrekt nichts; der Endpunkt
+        # musste das auch tun.
+        return _leere_suche(term, treffer.quelle, treffer.schluessel)
+
     if treffer.quelle == word_search.QUELLE_INDEX:
         # page_ids stehen fest; die Seiten werden weiter unten ohnehin gebraucht
         # (Titel, Vorschau, OCR-Metadaten).
