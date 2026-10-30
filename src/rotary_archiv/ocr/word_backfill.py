@@ -33,7 +33,7 @@ from sqlalchemy import func, select
 
 from src.rotary_archiv.core.database import SessionLocal
 from src.rotary_archiv.core.models import BBox, Word
-from src.rotary_archiv.utils.textnorm import normalize_word, split_words
+from src.rotary_archiv.utils.textnorm import normalize_word, split_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -52,14 +52,21 @@ def extract_word_rows(
     Lesereihenfolge und der Prueflauf, der sie braucht, sieht eine andere
     Reihenfolge als der Scan.
 
-    Tokens ohne Vergleichsschluessel (nur Satzzeichen) werden verworfen:
-    gemessen sind das 7,6 %, und ein leerer Schluessel waere kein Suchwert.
-    Die Zahl der verworfenen Tokens wird zurueckgegeben, damit der Lauf
-    ausweisen kann, was verworfen wurde -- ohne den Text ein zweites Mal
-    zerlegen zu muessen.
+    Zerlegt wird nach ``split_tokens``, also wie Google: ``CLUB·DRESDEN``
+    ergibt zwei Zeilen mit ``ord`` und ``ord+1``. Genau diese Nachbarschaft
+    in ``ord`` prueft die Suche nach einer Wortgruppe -- mit der frueheren
+    Zerlegung waere ``CLUB·DRESDEN`` eine Zeile gewesen und die Gruppe
+    ``club dresden`` haette sie nicht gefunden.
+
+    ``text`` traegt das Token, ``normalized`` den Vergleichsschluessel.
+    ``split_tokens`` liefert nur Buchstaben- und Ziffernfolgen, deshalb ist
+    der Schluessel hier nie leer und ``verworfene_tokens`` strukturell 0.
+    Der Zaehler bleibt als Pruefung stehen: sollte die Zerlegung einmal
+    wieder Satzzeichen mitliefern, weist der Lauf das aus, statt es zu
+    verschweigen.
     """
     zeilen: list[dict] = []
-    roh = split_words(text)
+    roh = split_tokens(text)
     for position, wort in enumerate(roh):
         schluessel = normalize_word(wort)
         if not schluessel:

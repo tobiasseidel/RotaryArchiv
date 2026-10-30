@@ -1760,3 +1760,164 @@ Frage („wo kommt dieses Wort vor"), nicht die („wie lange dauert eine Liste"
 
 `tests/test_services/test_note_locations.py` (9) deckt beide Auflösungswege,
 Notizen ohne jeden Seitenbezug, unbekannte `page_id` und die Abfragezahl ab.
+
+## 12. Schritt 4/4b: Volltextsuche über die Worttabelle (29.10.2026)
+
+`/api/pages/search` sucht jetzt über `words` statt über `ilike '%…%'`. Zwei
+Dinge mussten dafür zusammenkommen, und beim zweiten fielen **zwei echte
+Fehler** auf, bevor irgendetwas gemessen wurde.
+
+### Zwei Fehler, die vor der Messung auffielen
+
+**1. Die Trefferfindung verglich roh.** `_page_search_hits` prüfte
+`term_l not in text.lower()` – den rohen Begriff gegen den Boxtext. Die
+Seitenauswahl dagegen suchte über normalisierte Schlüssel. Ergebnis auf der
+Datenkopie: **0 von 162 Verbundform-Seiten** hatten eine `region_id`, bei
+Einwoert-Suchen 100 %. Der Benutzer bekam eine Seite in der Liste, an der
+nichts markiert war.
+
+**2. Die Trefferfindung fand Teilstrings.** `klee` traf `Kleemann`, obwohl
+die Auswahl ganze Wörter sucht. Auch das ein Widerspruch in sich: die
+Seite wurde ausgewählt (oder eben nicht), und die Markierung entschied
+anders.
+
+Beide sind in `word_search.treffer_pos` vereint: dieselbe Zerlegung wie der
+Backfill (`split_tokens_mit_pos`), normalisiert, ganze Wörter. Messung
+danach: Verbundform **0 → 162/162**, Gegenprobe unverändert (klee 8/8,
+Dresden 2517/2517, Zeppelin 1/1).
+
+### Was sonst noch fiel
+
+`QUELLE_LEER` wurde im Endpunkt nicht behandelt. Ein Suchbegriff ohne
+verwertbaren Schlüssel („...") fiel in den `ilike`-Zweig und suchte
+`%...%` – **185 Seiten** für etwas, das kein Begriff ist. Jetzt gibt der
+Endpunkt hier ausdrücklich leer zurück, und die Antwort trägt `quelle`.
+
+## 13. Google-Suchsyntax (30.10.2026)
+
+Die Suche verhält sich jetzt wie Google, und die Wortzerlegung auch. Das ist
+eine bewusste Umstellung, die zwei Regeln ersetzt, die vorher nebeneinander
+standen.
+
+### Die zwei Regeln, die jetzt eine geworden sind
+
+Vorher: `split_words` zerlegte nur an Leerzeichen. `ROTARY CLUB·DRESDEN` war
+also **ein** Token mit dem Schlüssel `clubdresden`. Wer „Club Dresden" tippte,
+brauchte die Sonderregel `verbundener_schluessel`, die alle Schlüssel zu
+einem verband – und trotzdem fand sie `Rotary-Club Dresden` nicht, weil dort
+`rotaryclub` als ein Wort in der Tabelle stand.
+
+Jetzt: `split_tokens` zerlegt an **allem außer Buchstaben und Ziffern**, so
+wie Google. `CLUB·DRESDEN`, `CLUB-DRESDEN` und `CLUB, DRESDEN` ergeben alle
+`club` + `dresden`. Die Sonderregel ist damit **gefallen** – nicht ersetzt,
+überflüssig geworden.
+
+Deshalb gibt es jetzt zwei Zerlegungen mit geteilter Aufgabe:
+
+| Funktion | Zerlegt an | Aufgabe |
+|---|---|---|
+| `split_words` | nur Leerzeichen | **ausschließlich** das PoC-Alignment mit den Tesseract-Wortboxen |
+| `split_tokens` | alles außer Buchstaben/Ziffern | Backfill und Suche |
+
+`split_words` durfte **nicht** mitumbgebaut werden: Tesseract macht aus
+`CLUB·DRESDEN` eine Wortbox. Wer dort zwei Schlüssel gegen eine Box legt,
+erhält statt `equal` ein `replace` – der Prüflauf würde also kaputt, ohne
+dass die Suche besser würde. Der Prüflauf liest außerdem `words.json`, nicht
+die Tabelle; ein Alignment-Risiko besteht deshalb nicht.
+
+### Suchsyntax
+
+| Eingabe | Modus | Regel |
+|---|---|---|
+| `club dresden` | `und` | beide Wörter, **seitenweit**, Abstand egal |
+| `"club dresden"` | `gruppe` | benachbart, Trennzeichen egal |
+| `club ODER dresden` | `oder` | eine der Alternativen |
+| `club \| dresden` | `oder` | dasselbe |
+
+`ODER` wird nur groß erkannt, so wie `OR` bei Google – sonst würde ein
+vorkommendes „oder" im Text versehentlich zum Operator. Operatoren **innerhalb**
+von Anführungszeichen sind keine: `"club ODER dresden"` ist eine Gruppe aus
+drei Woertern. Das war ein Fehler im ersten Entwurf, den die Tests gefasst
+haben – dort wurde zuerst auf `ODER` gesplittet und die Gruppe mit.
+
+Die Wortgruppe liegt als `ord`-Nachbarschaft in derselben Box
+(`seiten_mit_gruppe`). Das trägt die Zerlegung selbst: `CLUB·DRESDEN` liegt als
+`club` mit `ord=n` und `dresden` mit `ord=n+1` vor.
+
+### Gemessener Vorher/Nachher – dieselbe Frage, dieselbe Tabelle
+
+„Club Dresden" auf der Datenkopie (103.643 Boxen, 2,87 Mio Wort-Zeilen):
+
+| Eingabe | Seiten | Modus | Laufzeit |
+|---|---|---|---|
+| **Alt** (Stand `fa12a29`) | **1156** | UND + Verbundregel | – |
+| `club dresden` | **1384** | und | 59 ms |
+| `"club dresden"` | 865 | gruppe | 21 ms |
+| `club ODER dresden` | 2754 | oder | 38 ms |
+| Gegenprobe `dresden` | 2628 | wort | 2 ms |
+
+Die alte Menge ist **rekonstruiert**, nicht gemessen – die alte Worttabelle
+wurde ja neu gebaut. Rekonstruktion aus `bboxes.text` mit der alten Zerlegung
+ergibt exakt 1156 (994 getrennte Wörter + 194 Verbundform, 32 doppelt). Damit
+ist der Vergleich derselbe Maßstab, nicht zwei verschiedene.
+
+**229 Seiten dazu, 1 verloren.** Die 229 sind fast durchweg **Bindestrich-Formen:
+218 davon sind Seiten wie „Rotary-Club Dresden"**, die die alte Suche gar nicht
+erreichen konnte. Das ist der eigentliche Befund: nicht die Verbundregel wurde
+überboten, sondern eine Lücke geschlossen, vorher niemand auffiel.
+
+Die **eine** verlorene Seite (ID 3774) enthält `ROTARY CLUBDRESDEN` –
+**verklebt**, ohne jedes Trennzeichen. Die alte Regel fand das über
+`clubdresden`; die neue Zerlegung sieht ein einziges Wort `clubdresden`, und
+`club dresden` sucht zwei Wörter. Das ist der beabsichtigte Trade-off, so wie
+bei Google: wer den Klebstoff sucht, tippt ihn so, wie er dasteht. Der Test
+`test_verklebte_form_bleibt_eigenes_wort` hält das fest.
+
+### Was die Boxmarkierung jetzt ehrlicher ausweist
+
+`treffer_in_kasten` markiert nur eine Box, die die **ganze** Anfrage trägt.
+Drei Fälle, die vorher nicht unterscheidbar waren:
+
+* **UND, Wörter in derselben Box** → Box markiert, auch mit Lücke dazwischen.
+* **UND, Wörter in verschiedenen Boxen** → Seite in der Liste,
+  `region_id=None`. Der Viewer zeigt den Volltextausschnitt statt eines
+  Boxfokus. Bei „Club Dresden" sind das 18 der 314 gelieferten Treffer.
+* **Wortgruppe mit Lücke** → Seite gar nicht erst in der Liste, denn
+  `seiten_mit_gruppe` verlangt dieselbe Nachbarschaft. „Hier" gibt es an
+  dieser Stelle nicht, nur „woanders auf der Seite".
+
+Das Frontend zeigt den beschrittenen Weg (`Wortindex · UND · seitenweit`)
+zusammen mit `quelle` – dieselbe Eingabe liefert je nach Zerlegung eine andere
+Seitenmenge, und der Benutzer muss sehen können, welche Regel gegriffen hat.
+
+### Worttabelle neu gebaut
+
+Die Zerlegung hat sich geändert, deshalb musste `words` **komplett neu**:
+`--zuruecksetzen` (2.642.924 Zeilen gelöscht) dann Backfill. Ergebnis
+**2.866.590 Wörter, 100.737 eindeutige Schluessel, 52,75 s** für 103.643
+Boxen. Der Zuwachs von ~224k Zeilen sind die Paare, die vorher als ein Token
+in der Tabelle standen.
+
+Auf der **Produktiv-Instanz ist dieser Backfill noch offen** – bis er läuft,
+sucht die alte Worttabelle mit der alten Zerlegung, und die Zahlen oben gelten
+dort noch nicht. `words_extracted_at` macht den Lauf wiederholbar und
+unterbrechbar; ein zweiter Aufruf setzt genau dort fort.
+
+### HTTP-Nachweis
+
+Alle fünf Eingaben gegen den laufenden Endpunkt, gegen `data/test.db`:
+1384/und, 865/gruppe, 2754/oder (beide Schreibweisen), 9/wort – jede Zahl
+deckt sich mit der Direktmessung über `word_search.suche`.
+
+### Tests
+
+* `tests/test_utils/test_textnorm.py` (22, neu) – beide Zerlegungen
+  nebeneinander, inklusive des **bewussten** Unterschieds bei `CLUB·DRESDEN`.
+* `tests/test_services/test_word_search.py` (47) – Parser (inkl.
+  Operator-in-Gruppe), ODER, Wortgruppe über `ord`, `treffer_pos`,
+  `treffer_in_kasten`, Rückfallebene.
+* `tests/test_api/test_pages_search.py` (34) – HTTP-Kette, `modus` im
+  Response, die drei Boxmarkierungs-Fälle, ODER-Schreibweisen.
+* `tests/test_ocr/test_word_backfill.py` – vier Annahmen korrigiert:
+  verworfene Tokens sind strukturell 0 (Satzzeichen ist Grenze, kein Token),
+  und `CLUB·DRESDEN` erzeugt zwei Zeilen mit `ord` und `ord+1`.

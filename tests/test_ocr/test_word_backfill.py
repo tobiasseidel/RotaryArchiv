@@ -68,18 +68,27 @@ class TestZerlegung:
         assert {z["bbox_id"] for z in zeilen} == {7}
         assert {z["page_id"] for z in zeilen} == {3}
 
-    def test_verworfene_tokens_lassen_die_reihenfolge_stehen(self):
-        """Ein verworfener Token darf die `ord`-Spalte nicht verschieben -- der
-        Prueflauf liest die Reihenfolge als Lesereihenfolge der Box."""
+    def test_trennzeichen_sind_keine_verworfenen_tokens(self):
+        """Satzzeichen ist Wortgrenze, kein Token -- deshalb 0 verworfen.
+
+        Mit der frueheren Whitespace-Zerlegung war ``Rotary, --- Club`` ein
+        Token ``Rotary,`` plus zwei Getrennte, und das Komma wurde als
+        leeres Ergebnis verworfen. ``split_tokens`` liefert nur Buchstaben-
+        und Ziffernfolgen -- es gibt nichts mehr zu verwerfen. Die Reihen-
+        folge bleibt deshalb automatisch lueckenlos, was der Prueflauf als
+        Lesereihenfolge der Box liest.
+        """
         zeilen, verworfen = extract_word_rows("Rotary, --- Club", bbox_id=1, page_id=1)
 
-        assert verworfen == 1
-        assert [(z["ord"], z["text"]) for z in zeilen] == [(0, "Rotary,"), (2, "Club")]
+        assert verworfen == 0
+        assert [(z["ord"], z["text"]) for z in zeilen] == [(0, "Rotary"), (1, "Club")]
 
     def test_leerer_und_fehlender_text(self):
         assert extract_word_rows(None, bbox_id=1, page_id=None) == ([], 0)
         assert extract_word_rows("", bbox_id=1, page_id=None) == ([], 0)
-        assert extract_word_rows("...", bbox_id=1, page_id=None) == ([], 1)
+        # Nur Satzzeichen ergibt keine Zeile -- und auch keinen verworfenen
+        # Token, weil die Zerlegung dort gar nichts liefert.
+        assert extract_word_rows("...", bbox_id=1, page_id=None) == ([], 0)
 
     def test_zeilenumbruch_ist_wortgrenze(self):
         zeilen, _ = extract_word_rows(
@@ -88,10 +97,19 @@ class TestZerlegung:
 
         assert [z["text"] for z in zeilen] == ["Protokoll", "ROTARY", "CLUB", "DRESDEN"]
 
-    def test_schluessel_ignoriert_gross_und_satzzeichen(self):
+    def test_mitteldot_ist_wortgrenze(self):
+        """`CLUB·DRESDEN` wird in zwei Zeilen zerlegt -- das trägt die Wortgruppe.
+
+        Mit der frueheren Zerlegung stand ``clubdresden`` als **ein** Schluessel
+        in der Tabelle, und eine Suche nach der Wortgruppe ``"club dresden"``
+        verfehlte die Ueberschrift, weil dort kein zweites Wort stand. Jetzt
+        liegen ``club`` und ``dresden`` mit ``ord`` und ``ord+1`` in derselben
+        Box -- genau die Nachbarschaft, die ``seiten_mit_gruppe`` prueft.
+        """
         zeilen, _ = extract_word_rows("CLUB·DRESDEN", bbox_id=1, page_id=1)
 
-        assert [z["normalized"] for z in zeilen] == ["clubdresden"]
+        assert [z["normalized"] for z in zeilen] == ["club", "dresden"]
+        assert [z["ord"] for z in zeilen] == [0, 1]
 
 
 @pytest.mark.unit
@@ -115,16 +133,21 @@ class TestBackfill:
         )
 
     def test_boxen_ohne_inhalt_werden_abgehakt_statt_wiederholt(self, session_factory):
-        """Leere Boxen und Boxen ohne Vergleichsschluessel sind erledigt, sobald
+        """Leere Boxen und Boxen ohne verwertbaren Inhalt sind erledigt, sobald
         sie einmal bearbeitet wurden -- sonst wird der Lauf sie bei jedem
-        Aufruf erneut pruefen."""
+        Aufruf erneut pruefen.
+
+        Die Box mit nur Satzzeichen liefert mit ``split_tokens`` keine
+        Zeile und damit auch keinen verworfenen Token; sie wird trotzdem
+        abgehakt, weil ``words_extracted_at`` gesetzt wird.
+        """
         _boxen(session_factory, (1, None, 1), (2, "...", 1), (3, "Text", 1))
 
         zaehl = backfill(session_factory)
 
         assert zaehl["boxen"] == 3
         assert zaehl["leere_boxen"] == 1
-        assert zaehl["verworfene_tokens"] == 1
+        assert zaehl["verworfene_tokens"] == 0
         assert _offen(session_factory) == 0
         assert [r.bbox_id for r in _woerter(session_factory)] == [3]
 

@@ -453,6 +453,12 @@ class PageSearchResponse(BaseModel):
     # sich nicht beurteilen.
     quelle: str = "unbekannt"
     schluessel: list[str] = []  # normalisierte Suchschluessel des Indexwegs
+    # Wie die Anfrage zerlegt wurde: "wort" (ein Wort), "und" (mehrere Woerter,
+    # seitenweit), "gruppe" (Anfuehrungszeichen, benachbart) oder "oder"
+    # (ODER/|). Steht bewusst im Response, weil derselbe Begriff je nach
+    # Zerlegung eine andere Seitenmenge liefert -- und der Benutzer sehen
+    # muss, welche Regel gegriffen hat.
+    modus: str = "wort"
 
 
 class PageViewerRegion(BaseModel):

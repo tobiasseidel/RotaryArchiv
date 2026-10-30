@@ -54,7 +54,11 @@ const searchTruncated = ref(false)
 // Wege verschiedene Quellen durchsuchen -- eine Trefferzahl ohne Herkunft
 // lässt sich nicht beurteilen.
 const suchQuelle = ref('')
-const suchSchluessel = ref([])
+// Wie die Anfrage zerlegt wurde: wort | und | gruppe | oder. Steht wie die
+// Quelle bewusst im Response -- dieselbe Eingabe liefert je nach Zerlegung
+// eine andere Seitenmenge, und der Benutzer muss sehen, welche Regel gegriffen
+// hat, sonst ist „mehr Treffer als erwartet" nicht erklärbar.
+const suchModus = ref('')
 const hitByPage = computed(() => new Map(hits.value.map(h => [h.page_id, h])))
 
 const QUELLE_LABEL = {
@@ -62,12 +66,20 @@ const QUELLE_LABEL = {
   ilike: 'Teilstringsuche (ohne Wortindex)',
   leer: 'kein verwertbarer Suchbegriff'
 }
+const MODUS_LABEL = {
+  wort: '1 Wort',
+  und: 'UND · seitenweit',
+  gruppe: 'Wortgruppe · benachbart',
+  oder: 'ODER'
+}
 const suchWegLabel = computed(() => {
   if (!suchQuelle.value) return ''
   const name = QUELLE_LABEL[suchQuelle.value] || suchQuelle.value
-  return suchQuelle.value === 'index' && suchSchluessel.value.length
-    ? `${name} · Schlüssel ${suchSchluessel.value.join(' + ')}`
-    : name
+  const teile = [name]
+  if (suchModus.value && MODUS_LABEL[suchModus.value]) {
+    teile.push(MODUS_LABEL[suchModus.value])
+  }
+  return teile.join(' · ')
 })
 
 const hitIndex = computed(() => {
@@ -214,7 +226,7 @@ async function loadSearchContext() {
   total.value = data.total_pages || 0
   searchTruncated.value = !!data.truncated
   suchQuelle.value = data.quelle || ''
-  suchSchluessel.value = data.schluessel || []
+  suchModus.value = data.modus || ''
 }
 
 function loadMore() {

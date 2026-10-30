@@ -667,10 +667,18 @@ def _story_page_ids(db: Session, story_id: int) -> list[int]:
 _SEARCH_MAX_PAGES = 500
 
 
-def _snippet_around(text: str, term: str, window: int = 70) -> str:
-    """Ausschnitt um die erste Nennung von `term`, Zeilenumbrüche geglättet."""
+def _snippet_around(
+    text: str, term: str, window: int = 70, pos: int | None = None
+) -> str:
+    """Ausschnitt um die erste Nennung, Zeilenumbrüche geglättet.
+
+    `pos` ist eine bereits gefundene Position, z.B. aus `word_search.treffer_in_kasten`.
+    Die stammt aus der normalisierten Suche und zeigt auf das erste Einzelwort --
+    ohne sie würde hier der rohe Begriff nicht gefunden und der Ausschnitt finge
+    am Textanfang an, statt bei der eigentlichen Fundstelle.
+    """
     flat = " ".join(text.split())
-    idx = flat.lower().find(term.lower())
+    idx = flat.lower().find(term.lower()) if pos is None else pos
     if idx < 0:
         return flat[: window * 2]
     start = max(0, idx - window)
@@ -688,46 +696,69 @@ def _page_search_hits(
     term: str,
     ocr_with_bbox: OCRResult | None,
     ocr_texts: list[str],
+    anfrage: word_search.Anfrage | None = None,
 ) -> list[dict]:
     """Treffer einer Seite.
 
     Zuerst in den Boxen der bbox_data (Region-ID `b<idx>` - dieselbe
     Nummerierung, die der Viewer nachher zeigt), sonst im Volltext der
     Seite ohne Boxbezug (Region-ID None).
+
+    `anfrage` ist die zerlegte Suchanfrage. Sie wird übergeben, weil die
+    Seitenauswahl ueber sie entscheidet - die Trefferfindung muss derselben
+    Regel folgen, sonst erscheint eine Seite in der Liste, ohne dass
+    irgendeine Box markiert werden kann. Bei einer Wortgruppe markiert
+    `treffer_in_kasten` nur eine Box, die die Gruppe vollstaendig traegt;
+    eine Seite mit verstreuten Einzelwoertern bekommt zwar einen Treffer,
+    aber keine markierte Box - genau das ist der Unterschied zwischen
+    „woanders auf der Seite" und „hier".
     """
-    term_l = term.lower()
+    anfrage = anfrage or word_search.anfrage_aus(term)
+    if anfrage is None:
+        return []
     hits: list[dict] = []
 
     for idx, item in enumerate(_load_bbox_data(ocr_with_bbox)):
         if (item.get("box_type") or "ocr") == "note":
             continue  # Notizen sind Annotationen, keine Volltext-Treffer
         text = (item.get("text") or "").strip()
-        if not text or term_l not in text.lower():
+        if not text:
+            continue
+        flat = " ".join(text.split())
+        pos = word_search.treffer_in_kasten(flat, anfrage)
+        if pos is None:
             continue
         hits.append(
             {
                 "page_id": page.id,
                 "region_id": f"b{idx}",
-                "snippet": _snippet_around(text, term),
+                "snippet": _snippet_around(text, term, pos=pos),
             }
         )
     if hits:
         return hits
 
     for text in [*ocr_texts, page.ocr_text]:
-        if text and term_l in text.lower():
-            hits.append(
-                {
-                    "page_id": page.id,
-                    "region_id": None,
-                    "snippet": _snippet_around(text, term),
-                }
-            )
-            break
+        if not text:
+            continue
+        flat = " ".join(text.split())
+        pos = word_search.treffer_in_kasten(flat, anfrage)
+        if pos is None:
+            continue
+        hits.append(
+            {
+                "page_id": page.id,
+                "region_id": None,
+                "snippet": _snippet_around(text, term, pos=pos),
+            }
+        )
+        break
     return hits
 
 
-def _leere_suche(term: str, quelle: str, schluessel: list[str]) -> PageSearchResponse:
+def _leere_suche(
+    term: str, quelle: str, schluessel: list[str], modus: str
+) -> PageSearchResponse:
     """Antwort ohne Treffer, aber mit Angabe des beschrittenen Wegs.
 
     Ein Suchbegriff ohne Treffer ist keine Ausnahme, sondern Normalfall -- und
@@ -744,6 +775,7 @@ def _leere_suche(term: str, quelle: str, schluessel: list[str]) -> PageSearchRes
         hits=[],
         quelle=quelle,
         schluessel=schluessel,
+        modus=modus,
     )
 
 
@@ -770,23 +802,24 @@ def search_pages_for_viewer(
     # durchsucht bboxes.text (LLM-Boxtext), der Rueckfall ilike durchsucht
     # ocr_results.text (Tesseract). Wer nur eine Trefferzahl sieht, kann nicht
     # beurteilen, welche Quelle dahintersteht.
-    treffer = word_search.suche(db, term)
-
-    if treffer.quelle == word_search.QUELLE_LEER:
+    anfrage = word_search.anfrage_aus(term)
+    if anfrage is None:
         # Ausdruecklich abfangen. `leer` heisst: aus dem Begriff ist kein
         # Vergleichsschluessel gewinnbar (z.B. "..."). Faellt er stattdessen
         # in den ilike-Zweig, sucht dieser nach dem Teilstring "%...%" und
         # liefert 185 Seiten -- eine Trefferliste fuer etwas, das gar kein
-        # Suchbegriff ist. Der Dienst liefert hier korrekt nichts; der Endpunkt
-        # musste das auch tun.
-        return _leere_suche(term, treffer.quelle, treffer.schluessel)
+        # Suchbegriff ist.
+        return _leere_suche(term, word_search.QUELLE_LEER, [], word_search.MODUS_WORT)
+
+    treffer = word_search.suche(db, term)
+
+    if not treffer.page_ids and treffer.quelle != word_search.QUELLE_ILIKE:
+        return _leere_suche(term, treffer.quelle, treffer.schluessel, treffer.modus)
 
     if treffer.quelle == word_search.QUELLE_INDEX:
         # page_ids stehen fest; die Seiten werden weiter unten ohnehin gebraucht
-        # (Titel, Vorschau, OCR-Metadaten).
+        # (Titel, Vorschau, OCR-Metadaten). Leer ist bereits oben abgefangen.
         total_pages = len(treffer.page_ids)
-        if not total_pages:
-            return _leere_suche(term, treffer.quelle, treffer.schluessel)
         base = (
             db.query(DocumentPage, Document)
             .join(Document, DocumentPage.document_id == Document.id)
@@ -860,6 +893,7 @@ def search_pages_for_viewer(
             term,
             beste_ocr.get(page.id),
             ocr_texts.get(page.id, []),
+            anfrage,
         )
         hits.extend(PageSearchHit(**hit) for hit in page_hits)
 
@@ -894,6 +928,7 @@ def search_pages_for_viewer(
         hits=hits,
         quelle=treffer.quelle,
         schluessel=treffer.schluessel,
+        modus=treffer.modus,
     )
 
 

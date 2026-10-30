@@ -27,7 +27,7 @@ from src.rotary_archiv.core.models import (
     Word,
 )
 from src.rotary_archiv.main import app
-from src.rotary_archiv.utils.textnorm import normalize_word
+from src.rotary_archiv.utils.textnorm import normalize_word, split_tokens
 
 client = TestClient(app)
 
@@ -107,8 +107,11 @@ def _seite_anlegen(db, ocr_text, seitenzahl, *, mit_index=True):
         )
         db.add(bbox)
         db.flush()
-        for ordnung, wort in enumerate(ocr_text.split()):
-            schluessel = normalize_word(wort)
+        # Dieselbe Zerlegung wie der Backfill: `split_tokens` (Google-Regel),
+        # nicht `split_words`. Sonst prüft der Test eine Worttabelle, die es
+        # in der Produktiv-Instanz so nicht gibt.
+        for ordnung, token in enumerate(split_tokens(ocr_text)):
+            schluessel = normalize_word(token)
             if not schluessel:
                 continue
             db.add(
@@ -116,7 +119,7 @@ def _seite_anlegen(db, ocr_text, seitenzahl, *, mit_index=True):
                     bbox_id=bbox.id,
                     page_id=seite.id,
                     ord=ordnung,
-                    text=wort,
+                    text=token,
                     normalized=schluessel,
                 )
             )
@@ -132,8 +135,8 @@ def _suche(q, limit=500):
 
 
 class TestAntwortfelder:
-    def test_die_drei_felder_des_frontends_sind_dabei(self, _db):
-        """`quelle` und `schluessel` sind der Grund für den ganzen Endpoint-Zweig."""
+    def test_die_felder_des_frontends_sind_dabei(self, _db):
+        """`quelle`, `schluessel` und `modus` sind der Grund für den Endpoint-Zweig."""
         _seite_anlegen(_db, "ROTARY CLUB DRESDEN", 1)
 
         antwort = _suche("club dresden")
@@ -143,6 +146,7 @@ class TestAntwortfelder:
         for feld in (
             "quelle",
             "schluessel",
+            "modus",
             "total_pages",
             "total_hits",
             "pages",
@@ -151,6 +155,16 @@ class TestAntwortfelder:
             assert feld in daten, f"Feld {feld} fehlt -- das Frontend zeigt es an"
         assert daten["quelle"] == "index"
         assert daten["schluessel"] == ["club", "dresden"]
+        assert daten["modus"] == "und"
+
+    def test_modus_beschreibt_die_zerlegung(self, _db):
+        """Derselbe Bestand, drei Eingaben, drei Modi -- und jede eigene Menge."""
+        _seite_anlegen(_db, "ROTARY CLUB·DRESDEN", 1)
+        _seite_anlegen(_db, "Der Club traf sich in Dresden", 2)
+
+        assert _suche("club dresden").json()["modus"] == "und"
+        assert _suche('"club dresden"').json()["modus"] == "gruppe"
+        assert _suche("club ODER dresden").json()["modus"] == "oder"
 
     def test_trefferliste_und_seitenliste_passen_zusammen(self, _db):
         _seite_anlegen(_db, "Klee im Beet", 1)
@@ -236,8 +250,13 @@ class TestGanzeWoerter:
         assert _suche("klee").json()["total_pages"] == 0
         assert _suche("kleemann").json()["total_pages"] == 1
 
-    def test_verbundene_form_wird_mitgefunden(self, _db):
-        """`CLUB·DRESDEN` ist ein Token -- die reine UND-Suche verfehlt es."""
+    def test_mitteldot_form_wird_mitgefunden(self, _db):
+        """`CLUB·DRESDEN` zerlegt die Zerlegung in zwei Wörter -- wie Google.
+
+        Die frühere Sonderregel `verbundener_schluessel` gibt es nicht mehr:
+        die UND-Suche findet die Überschrift von selbst, weil `·` eine
+        Wortgrenze ist.
+        """
         _seite_anlegen(_db, "ROTARY CLUB·DRESDEN", 1)
         _seite_anlegen(_db, "Der Club traf sich in Dresden", 2)
 
@@ -245,11 +264,186 @@ class TestGanzeWoerter:
 
         assert daten["total_pages"] == 2
 
-    def test_mehrwort_abfrage_ist_und(self, _db):
+    def test_verklebte_form_bleibt_eigenes_wort(self, _db):
+        """`CLUBDRESDEN` ohne Trennzeichen ist ein Wort -- und bleibt es.
+
+        Wie bei Google: `club dresden` findet den Klebstoff nicht, wer ihn
+        sucht, muss ihn so tippen, wie er dasteht.
+        """
+        _seite_anlegen(_db, "ROTARY CLUBDRESDEN", 1)
+
+        assert _suche("Club Dresden").json()["total_pages"] == 0
+        assert _suche("clubdresden").json()["total_pages"] == 1
+
+    def test_mehrwort_abfrage_ist_und_seitenweit(self, _db):
         _seite_anlegen(_db, "Klee und Krause", 1)
         _seite_anlegen(_db, "nur Klee", 2)
 
         assert _suche("klee krause").json()["total_pages"] == 1
+
+
+class TestWortgruppe:
+    """`"..."` verlangt Nachbarschaft -- UND verlangt sie nicht."""
+
+    def test_gruppe_findet_nur_benachbarte_woerter(self, _db):
+        _seite_anlegen(_db, "ROTARY CLUB·DRESDEN", 1)
+        _seite_anlegen(_db, "Der Club traf sich in Dresden", 2)
+
+        gruppe = _suche('"club dresden"').json()
+        und = _suche("club dresden").json()
+
+        assert und["total_pages"] == 2  # seitenweit, Abstand egal
+        assert gruppe["total_pages"] == 1  # nur die benachbarte Überschrift
+
+    def test_gruppe_zaehlt_auch_verchiedene_trennzeichen(self, _db):
+        """Ob Leerzeichen, Mittelpunkt oder Bindestrich -- Nachbarschaft ist gleich."""
+        _seite_anlegen(_db, "CLUB·DRESDEN", 1)
+        _seite_anlegen(_db, "CLUB-DRESDEN", 2)
+        _seite_anlegen(_db, "CLUB DRESDEN", 3)
+
+        assert _suche('"club dresden"').json()["total_pages"] == 3
+
+
+class TestOder:
+    def test_oder_ist_eine_verknuepfung(self, _db):
+        _seite_anlegen(_db, "nur der Club", 1)
+        _seite_anlegen(_db, "nur Dresden", 2)
+        _seite_anlegen(_db, "weder noch", 3)
+
+        daten = _suche("club ODER dresden").json()
+
+        assert daten["total_pages"] == 2
+        assert daten["modus"] == "oder"
+
+    def test_pipe_ergibt_dasselbe(self, _db):
+        _seite_anlegen(_db, "nur der Club", 1)
+        _seite_anlegen(_db, "nur Dresden", 2)
+
+        assert _suche("club | dresden").json()["total_pages"] == 2
+
+    def test_kleines_oder_ist_kein_operator(self, _db):
+        """Wie bei Google: nur ``ODER`` gross wird als Operator erkannt."""
+        _seite_anlegen(_db, "nur der Club", 1)
+        _seite_anlegen(_db, "nur Dresden", 2)
+
+        # Jetzt UND aus drei Wörtern -- und keiner der beiden Seiten fehlt
+        # „oder" als Wort, deshalb trifft keine Alternative.
+        daten = _suche("club oder dresden").json()
+
+        assert daten["modus"] == "und"
+        assert daten["total_pages"] == 0
+
+
+class TestBoxmarkierung:
+    """Die Trefferfindung muss derselben Regel folgen wie die Seitenauswahl.
+
+    Sonst steht eine Seite in der Liste, ohne dass eine Box markiert werden
+    kann -- der Benutzer sieht eine Fundstelle, an der nichts hervorgehoben
+    ist. Auf der echten Datenkopie traf das 0 der 162 Verbundform-Seiten,
+    waehrend Einwoert-Suchen 100 % markierten. Deshalb wird hier die
+    `region_id` geprueft und nicht nur `total_pages`.
+    """
+
+    def test_mitteldot_form_bekommt_eine_region_id(self, _db):
+        """`CLUB·DRESDEN` im Boxtext -- der rohe Begriff verfehlt es."""
+        _seite_anlegen(_db, "ROTARY CLUB·DRESDEN", 1)
+
+        daten = _suche("Club Dresden").json()
+
+        assert daten["total_pages"] == 1
+        assert len(daten["hits"]) == 1
+        assert daten["hits"][0]["region_id"] is not None
+
+    def test_sitzt_an_der_fundstelle_und_nicht_am_textanfang(self, _db):
+        """Der Vorspann ist länger als das Ausschnittfenster (70 Zeichen).
+
+        Kurzer Text hätte den Test nicht aussagefähig gemacht: dann reicht das
+        Fenster bis zum Anfang und zeigt ohnehin alles, ganz ohne Anker. Deshalb
+        genügend Vorspann, damit sichtbar wird, **wo** der Ausschnitt endet.
+        """
+        vorspann = "Der vorliegende Protokollband enthaelt die Niederschriften der "
+        vorspann += "Sitzungen des laufenden Verwaltungsjahres. "
+        assert len(vorspann) > 70
+        _seite_anlegen(_db, vorspann + "ROTARY CLUB·DRESDEN", 1)
+
+        snip = _suche("Club Dresden").json()["hits"][0]["snippet"]
+
+        assert snip.endswith("ROTARY CLUB·DRESDEN")
+        assert snip.startswith("…")  # Vorspann abgeschnitten -- Fundstelle am Ende
+
+    def test_einzelwort_markiert_nur_die_ganze_wortbox(self, _db):
+        """`klee` darf `Kleemann` nicht markieren -- die Worttabelle tut es auch nicht."""
+        _seite_anlegen(_db, "Kleemann war anwesend", 1)
+
+        assert _suche("klee").json()["hits"] == []
+
+    def test_und_markiert_auch_woerter_mit_luecke(self, _db):
+        """UND: beide Wörter in derselben Box, aber nicht nebeneinander.
+
+        Die Box trägt beide Klauseln, deshalb ist sie markierbar. „Dresdner"
+        wäre kein Treffer -- die Worttabelle speichert es als eigenes Wort.
+        """
+        _seite_anlegen(_db, "Der Club lud die Delegation aus Dresden ein", 1)
+
+        daten = _suche("Club Dresden").json()
+
+        assert daten["total_pages"] == 1
+        assert daten["hits"] != []
+
+    def test_gruppe_markiert_woerter_mit_luecke_nicht(self, _db):
+        """Wortgruppe mit Lücke: die Box trägt die Gruppe nicht -- keine Markierung.
+
+        Die Seite steht auch nicht in der Liste, weil `seiten_mit_gruppe`
+        dieselbe Nachbarschaft verlangt. Das ist beabsichtigt: „hier" gibt
+        es an dieser Stelle nicht, nur „woanders auf der Seite".
+        """
+        _seite_anlegen(_db, "Der Club lud die Delegation aus Dresden ein", 1)
+
+        daten = _suche('"Club Dresden"').json()
+
+        assert daten["total_pages"] == 0
+        assert daten["hits"] == []
+
+    def test_und_ohne_gemeinsame_box_liefert_seite_ohne_region(self, _db):
+        """Zwei Boxen, je ein Wort: UND trifft, aber keine Box trägt beide.
+
+        Die Seite erscheint mit `region_id=None` -- der Viewer zeigt den
+        Volltextausschnitt statt eines Boxfokus, und das ist ehrlicher als
+        eine Markierung an einer Stelle, wo die Gruppe nicht steht.
+        """
+        seite = _seite_anlegen(_db, "Klee im Beet", 1)  # legt das Dokument an
+        seite = DocumentPage(
+            document_id=seite.document_id,
+            page_number=2,
+            file_path=f"pages/{seite.document_id}/2.png",
+            file_type="png",
+            is_extracted=True,
+            ocr_text="Der Club lud ein nach Dresden",
+        )
+        _db.add(seite)
+        _db.commit()
+        _db.refresh(seite)
+        for text in ("Der Club lud ein", "nach Dresden"):
+            bbox = BBox(ocr_result_id=None, page_id=seite.id, box_type="ocr", text=text)
+            _db.add(bbox)
+            _db.flush()
+            for ordnung, token in enumerate(split_tokens(text)):
+                _db.add(
+                    Word(
+                        bbox_id=bbox.id,
+                        page_id=seite.id,
+                        ord=ordnung,
+                        text=token,
+                        normalized=normalize_word(token),
+                    )
+                )
+        _db.commit()
+
+        daten = _suche("Club Dresden").json()
+
+        assert daten["total_pages"] == 1
+        assert daten["hits"] != []
+        assert daten["hits"][0]["region_id"] is None
 
 
 class TestValidierung:
