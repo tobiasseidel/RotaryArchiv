@@ -1921,3 +1921,197 @@ deckt sich mit der Direktmessung über `word_search.suche`.
 * `tests/test_ocr/test_word_backfill.py` – vier Annahmen korrigiert:
   verworfene Tokens sind strukturell 0 (Satzzeichen ist Grenze, kein Token),
   und `CLUB·DRESDEN` erzeugt zwei Zeilen mit `ord` und `ord+1`.
+
+## 14. Schritt 5: Wort-Geometrie – Position und Schriftgröße (08.12.2026)
+
+Wörter in der Datenbank zu haben ist die halbe Messe – brauchbar wird es
+erst, wenn eine Wortzeile auch **liegt** und ihre **Schriftgröße** kennt.
+Beide Werte fallen in einem einzigen Tesseract-Lauf an (`hOCR` liefert
+neben den Wortboxen auch `x_size` und `x_wconf`), deshalb gibt es genau
+einen Lauf für beides und nicht zwei.
+
+### Was gebaut wurde
+
+* **Schema** (Migration `w0rdg30m3try`, Bestandsprüfung wie `w0rd57ab1e`):
+  sechs nullable Spalten auf `words` – `x1`/`y1`/`x2`/`y2` als Integer im
+  **0-1000-Raster** (dasselbe Raster wie `bboxes.bbox_pixel`, damit
+  Frontend und Suche dieselben Koordinaten lesen), `font_size` in **pt**
+  (hOCR `x_size` × 72/200), `tess_conf` 0–100. Fortschrittsmarke
+  `bboxes.words_geometry_at`. Spalten statt eigener Tabelle: die Suche
+  liest Treffer ohnehin als Wort-Zeile, ein Join wäre dieselbe Auskunft
+  doppelt – und ein Neuaufbau des Backfills legt die Geometrie mit der
+  Zeile still, statt verwaiste Zeilen zu hinterlassen.
+* **`extract_hocr()`** in `tesseract_ocr.py`: Rohstring plus
+  `processing_time_ms` und `error`, ohne `--psm` (Auto, wie gemessen –
+  `extract_words` nutzt dagegen `--psm 6`).
+* **`ocr/word_geometry.py`**: hOCR-Parser, Zuordnung, Raumwahl,
+  paralleler Lauf (`--worker`, spawn-Context; Worker rechnen Bild/hOCR/
+  Zuordnung, der Hauptprozess schreibt serial – ein SQLite-Schreiber),
+  Endkontrolle, `--zuruecksetzen` für den Neuaufbau. Seitenfehler werden
+  **nicht** markiert, der nächste Lauf holt sie nach.
+* **Reihenfolge:** erst `word_backfill`, dann `word_geometry` – die
+  Geometrie hängt an den Wortzeilen.
+
+### Zuordnung: Leserichtung statt Boxmitte
+
+Die DB-Wortliste eines Kastens und die hOCR-Wortliste werden über
+`SequenceMatcher` auf normalisierten Schlüsseln gepaart – dieselbe
+Richtung wie `clean_text.map_llm_words`, nur mit echter Leserichtung:
+Zeilen nach y, Wörter nach x, Silbentrennung über den Zeilenumbruch
+fusioniert (Großbuchstabe oder Ziffer nach dem Bindestrich verhindert
+die Fusion). Gemessen: **94,9 % gedeckter DB-Wörter**; die frühere
+Sortierung nach Boxmitte kam nur auf 64,6 %, weil sie die Leserichtung
+zerstörte. Ein als `replace` gepaartes Wort (OCR-Fehlschlag) bekommt die
+Box seines DB-Wortes – die Position des DB-Wortes ist die brauchbare.
+`delete`/`insert` lassen das Wort ohne Geometrie, statt ihm eine fremde
+Box zu geben.
+
+### Deskew: eine Konvention, kein zweiter Lauf
+
+Die Boxen liegen im gedrehten Raum, deshalb wird vor hOCR
+`deskew_image(img, page.deskew_angle)` angewendet – Vorzeichen `a`,
+`expand=True`, Schwelle 0,1°, exakt der Weg aus `bbox_ocr.py`. Ohne
+Deskew bricht die Deckung auf stark gedrehten Seiten auf ~54 % ein.
+
+Die **Zwei-Kandidaten-Strategie** (je Seite roh und deskewed rechnen,
+besseren behalten) ist verworfen – frisch nachgemessen auf 20 Seiten
+über alle Winkel-Buckets:
+
+| Wahl | mittlere Deckung |
+|---|---|
+| nur roh | 74,2 % |
+| nur deskew (Winkel > 0,1°) | 68,9 % |
+| besserer der beiden (Zwei-Kandidaten) | 75,0 % |
+
+Deskew gewinnt nur auf 2 von 15 rotierten Seiten und bringt +0,8
+Punkte – ein zweiter Tesseract-Lauf je Seite ist das nicht wert. Es
+gibt **einen** Lauf mit `deskew(+a)`.
+
+### Koordinatenraum: 156 Überlauf-Seiten
+
+`bboxes.bbox_pixel` liegt auf **156 von 3.769 Seiten (4,1 %)** außerhalb
+des 0-1000-Rasters – Werte bis 7575, ein eigener Bildraum des
+Vision-Modells (Seite 16: `bbox`-Floats > 1,0, Koordinaten bis 2280 bei
+1600×2304). Der Lauf bewertet beide Kandidaten mit demselben
+Alignierungsscore und behält den höheren:
+
+* **A = (1000, 1000)** – Normatraster wie alle normalen Seiten,
+* **S = (max(pw, ph), max(pw, ph))** – quadratischer Canvas der
+  Seitenhöhe.
+
+Bei Gleichstand gewinnt A. Messung: Normalseiten A 90–97 % gegen
+S 10–31 %, Überlauf-Seiten S 87–96 % gegen A 0–24 % – keine Seite
+kippt, die Wahl ist eindeutig (konkrete Verlaufszahlen im Volllauf
+unten).
+
+### Gemessene Deckung
+
+Stratifiziert nach Deskew-Winkel, je Bucket 6 Seiten, Konvention
+`deskew(+a)`, gerechnet mit festem 0-1000-Raster (also **ohne** die
+Raumwahl – deshalb steht die Überlaufseite 16 mit 3,7 % drin, die der
+Produktiv-Lauf über S löst):
+
+| Winkel-Bucket | median | mittel | Streuung |
+|---|---|---|---|
+| 0° | 89,5 % | 89,8 % | 86,1–93,9 % |
+| 0,1–1,5° | 88,4 % | 74,5 % | 3,7–89,5 % |
+| 1,5–3° | 89,7 % | 84,6 % | 65,6–95,4 % |
+| >3° | 59,1 % | 51,4 % | 9,4–68,8 % |
+
+Bis 3° hält sich die Deckung rund um 89 %; jenseits von 3° wird es
+dünn.
+
+**Volllauf über den ganzen Bestand** (3.704 Seiten, 4 Worker): 0 Fehler,
+**64,2 min** (1,04 s/Seite effektiv, linear gerechnet ≈ 4,2 h mit einem
+Worker). Die Raumwahl wählte 3.653× das 0-1000-Raster und 51× den
+quadratischen Canvas. Die **Gesamtdeckung fiel aber nur auf 31,0 %**
+(887.268 von 2.866.590 Wortzeilen) – der Lauf deckte einen Bestands-
+defekt auf, der nichts mit der Geometrie zu tun hat:
+
+### Was der Volllauf aufdeckte: 18,3 % der Boxentexte sind Müll
+
+Der Rückstand von 1.977.547 Wortzeilen ohne Geometrie verteilt sich
+sehr ungleich:
+
+| Defektklasse | Boxen | Seiten | Wortzeilen |
+|---|---|---|---|
+| Vision-Halluzination, >5.000 Zeichen | 67 | 67 | 1.873.951 |
+| Literal `text` als gesamter Boxinhalt | 17.379 | 29 | 17.379 |
+| Literal `table` als Boxinhalt | 1.478 | 794 | 1.478 |
+| Platzhalter `[Region – keine Unterboxen erkannt]` | 65 | 65 | ~65 |
+| **Summe defekt** | **18.989 (18,3 %)** | **922** | **≈1.893.000** |
+
+* **67 Halluzinationsboxen** tragen **94,6 % des gesamten
+  Geometrie-Rückstands**: bis zu 333.281 Zeichen desselben Satzes
+  („The text is in the same font as the text in the original
+  document.", Seite 595) – das Vision-Modell hat einmal halluziniert
+  und der Backfill hat den Wortschatz in die Worttabelle zerlegt.
+  Tesseract findet davon natürlich nichts am Kasten.
+* **17.379 Mini-Boxen mit dem Literal `text`** (Seite 2438: 3.888 von
+  3.892 Boxen, ein Feldname, der ins Ergebnis gerutscht ist) – die
+  visuelle Prüfung zeigt, dass die Seite selbst heil ist: die zwei
+  echten Textboxen tragen den Tabellentext, die Kästchen sind
+  Struktur-Perlmutt ohne Inhalt.
+* 65 `[Region…`-Platzhalter sind mit 35 Zeichen pro Box harmlos.
+
+Bereinigt um alle Defektklassen liegt die Deckung des Laufs bei
+**90,4 %** (880.187 von 973.542 Wortzeilen); auf Textseiten mit
+normalem Wortumfang sogar bei **91,5 %**. Von den 124 Seiten unter 50 %
+tragen 58 eine Defekt-Box; die anderen 66 (Formulare, Seiten mit
+Tausenden Mini-Boxen wie 3237/2438) bleiben eine eigene offene
+Frage. Der Lauf selbst meldet die Endzahl `ohne_zuordnung` weiterhin
+ehrlich, statt sie zu verstecken – die Zahlen oben stammen aus der
+Nachrechnung über `bboxes.text`-Länge und Literalinhalte.
+
+**Konsequenz für die Kette:** die Worttabelle spiegelt diese
+Defekt-Boxen wider – eine Suche nach „font" oder „original document"
+liefert Treffer aus Halluzinationstext. Das ist ein eigener
+Folgeschritt (Boxentexte prüfen/entsorgen, `words` bei Bedarf neu
+aufbauen), kein Geometrie-Problem.
+
+Die Größenhierarchie kommt sauber durch: Fließtext 9,7 pt,
+Überschrift 18,6 pt, Kleindruck 6,2 pt (Seite 17), und die visuelle
+Prüfung – Wortboxen aufs Seitenbild gezeichnet – sitzt auf beiden
+Testseiten pixelgenau, einschließlich der Canvas-Seite 16.
+
+### Was sonst noch auffiel
+
+* **`left_pct`-Bug** (bewiesen, nicht Teil dieser Aufgabe): die
+  Prozentwerte teilen 0-1000-Koordinaten durch die Pixel-Bildbreite,
+  Ergebnisse bis 193,6 %. Werden sie gebraucht, gehören sie in einen
+  eigenen Schritt.
+* Seite 3237 ist kein Maßstab: Formular mit 3.697 Mini-Boxen; die
+  Median-Seite hat 12 Boxen.
+* `x_size` steht im `ocr_line`-`title` mit Leerzeichen und **ohne** `=`
+  (`x_size 28.228174`); die Anführungszeichen in `title` sind gemischt
+  ( `'` und `"` in derselben Ausgabe).
+
+### Tests
+
+* `tests/test_ocr/test_word_geometry.py` (21, neu): hOCR-Parser
+  (Anführungszeichen, Leserichtung, Silbentrenn-Fusion, fehlende
+  `x_wconf`/`x_size`), Zuordnung (equal/replace/delete), Raumwahl
+  (Normalseite → A, Überlauf → S, Gleichstand → A, Umrechnung nach
+  0-1000 und pt) und der Lauf mit gefälschtem Bild/hOCR: Marke nach
+  Erfolg, Noop beim zweiten Lauf, Fehlerhafte Seite bleibt offen,
+  Fortsetzung nach Abbruch, `--trocken`, `--zuruecksetzen`.
+* `tests/test_core/test_migrations.py` (15): Schema nach `upgrade head`,
+  Bestandszeilen überleben den Spaltenzusatz (Geometrie auf NULL),
+  Downgrade entfernt Spalten und Marke.
+* Vollsuite **692 grün**, 4 erwartete Alt-Fehler (`test_multibox_region`
+  ×2, `test_pdf_splitter` ×2); `pre-commit` über alle geänderten Dateien
+  grün.
+
+### Später: Reihenfolge auf der Produktiv-Instanz
+
+```bash
+alembic upgrade head
+python -m src.rotary_archiv.ocr.word_backfill     # falls noch nicht geschehen
+python -m src.rotary_archiv.ocr.word_geometry --seiten 20   # Probe
+python -m src.rotary_archiv.ocr.word_geometry     # Volllauf, Default min(4, cpu)
+```
+
+Offen bleibt Punkt 5 der Entscheidungsvorlage (Go/No-Go) –
+Nutzerentscheidung. Als eigener Schritt folgt die **Schriftfamilie**:
+`x_size` deckt nur die Größe, Referenzglyphen für die Familie fehlen
+weiterhin.

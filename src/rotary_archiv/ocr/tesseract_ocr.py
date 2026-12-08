@@ -279,3 +279,50 @@ class TesseractOCR:
                 "processing_time_ms": 0,
                 "error": str(e),
             }
+
+    def extract_hocr(self, image: Image.Image, language: str = "deu+eng") -> dict:
+        """
+        Ein Tesseract-Lauf als hOCR-Dokument (Rohstring, ohne Auswertung).
+
+        Der Geometrie-Lauf braucht aus **einem** Lauf zwei Auskuenfte: die
+        Position jedes Wortes und die Schriftgroesse seiner Zeile (hOCR
+        ``x_size``, pro Zeile, in Pixeln der Eingabe). Ein zweiter Lauf nur
+        fuer die Groesse wuerde die Laufzeit verdoppeln -- gemessen 2,4 s je
+        Seite, ueber alle 3.769 Seiten rund 2,5 Stunden mit einem Worker.
+
+        Bewusst **ohne** ``--psm``-Flag: die Seitensegmentierung laeuft auf
+        Automatik (Tesseract-Standard), exakt wie in den Messungen, die
+        diese Funktion freigegeben haben. ``extract_words`` nutzt dagegen
+        ``--psm 6`` -- die beiden Laeufe liefern unterschiedliche Boxen und
+        sind nicht austauschbar.
+
+        Args:
+            image: PIL Image-Objekt
+            language: Sprache fuer OCR (Standard: "deu+eng")
+
+        Returns:
+            Dict mit:
+            - hocr: Rohes hOCR-Dokument als String (leer bei Fehler)
+            - processing_time_ms: Verarbeitungszeit in Millisekunden
+            - error: Fehlermeldung (falls vorhanden)
+        """
+        if not TESSERACT_AVAILABLE:
+            return {
+                "hocr": "",
+                "processing_time_ms": 0,
+                "error": "Tesseract OCR nicht verfügbar. Bitte pytesseract installieren.",
+            }
+
+        try:
+            start_time = time.time()
+            hocr = pytesseract.run_and_get_output(
+                image, "hocr", lang=language, config=""
+            )
+            return {
+                "hocr": hocr,
+                "processing_time_ms": int((time.time() - start_time) * 1000),
+                "error": None,
+            }
+        except Exception as e:
+            logger.error(f"Fehler bei Tesseract hOCR-Lauf: {e}", exc_info=True)
+            return {"hocr": "", "processing_time_ms": 0, "error": str(e)}

@@ -467,6 +467,12 @@ class BBox(Base):
     # die der Lauf sich vor jedem Fenster stellt.
     words_extracted_at = Column(DateTime, nullable=True)
 
+    # Fortschrittsmarke des Geometrie-Laufs (`word_geometry`): wann die
+    # Woerter dieser Box Position und Schriftgroesse aus dem Tesseract-
+    # hOCR-Lauf erhalten haben. NULL = noch nicht erledigt oder die Box
+    # hatte noch keine Wort-Zeilen (der Lauf holt sie spaeter nach).
+    words_geometry_at = Column(DateTime, nullable=True)
+
     # Timestamps
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
 
@@ -509,11 +515,12 @@ class Word(Base):
     Abfrage gegen 188 ms fuer den heutigen Weg (alle Boxen lesen und in
     Python filtern).
 
-    Die Wort-Geometrie (x/y/Breite/Hoehe je Wort) steht hier **nicht**: sie
-    kommt in einer zweiten Stufe nachgelagert, sobald dieser Textindex steht.
-    Sie braucht Tesseract-Laeufe ueber alle Seiten und ist damit der
-    deutlich teuerere Teil -- deshalb vorher die Frage beantworten, ob der
-    Textindex allein den Nutzen bringt.
+    Die Wort-Geometrie (x/y je Wort) und die Schriftgroesse kommen in der
+    zweiten Stufe nachgelagert: ``python -m src.rotary_archiv.ocr.word_geometry``
+    laeuft Tesseract-hOCR ueber alle Seiten, ordnet jedem Wort seine Box zu
+    und traegt ``x1`` bis ``y2``, ``font_size`` und ``tess_conf`` ein. Bis
+    dahin sind die Spalten NULL -- die Suche braucht sie nicht, und ein
+    Rueckfall auf die Kasten-Hervorhebung bleibt moeglich.
     """
 
     __tablename__ = "words"
@@ -536,6 +543,20 @@ class Word(Base):
     ord = Column(Integer, nullable=False)
     text = Column(Text, nullable=False)  # Rohtext des Wortes
     normalized = Column(Text, nullable=False, index=True)  # Suchschluessel
+
+    # Position im 0-1000-Raster der Seite (dasselbe Raster wie
+    # bboxes.bbox_pixel), NULL solange der Geometrie-Lauf die Seite nicht
+    # bearbeitet hat. Rechteck des Tesseract-Wortes, an das das DB-Wort
+    # zugeordnet wurde.
+    x1 = Column(Integer, nullable=True)
+    y1 = Column(Integer, nullable=True)
+    x2 = Column(Integer, nullable=True)
+    y2 = Column(Integer, nullable=True)
+    # Schriftgroesse der Zeile in Punkten (pt), aus hOCR ``x_size`` bei
+    # 200 dpi umgerechnet. Pro Zeile gleich, hier je Wort gespeichert.
+    font_size = Column(Float, nullable=True)
+    # Tesseract-Konfidenz des zugeordneten Wortes (x_wconf, 0-100).
+    tess_conf = Column(Integer, nullable=True)
 
     def __repr__(self) -> str:
         return f"<Word(id={self.id}, bbox_id={self.bbox_id}, text='{self.text}')>"

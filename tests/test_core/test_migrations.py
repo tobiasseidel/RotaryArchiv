@@ -261,6 +261,83 @@ class TestWortTabelle:
         assert _version(db) == "p4g3b4ckf1ll"
 
 
+class TestWortGeometrie:
+    """Schema der Geometrie-Stufe: Position + Schriftgroesse je Wort."""
+
+    def test_spalten_und_marke_sind_da(self, mig):
+        cfg, db = mig
+        command.upgrade(cfg, "head")
+
+        s = _schema(db)
+        assert set(s["spalten"]["words"]) >= {
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "font_size",
+            "tess_conf",
+        }
+        assert "words_geometry_at" in s["spalten"]["bboxes"]
+
+    def test_bestandszeilen_ueberleben_den_spaltenzusatz(self, mig):
+        """Eine Instanz mit bereits aufgebauten Wortzeilen bekommt die
+        Spalten nachtraeglich -- die Zeilen bleiben gueltig, die Geometrie
+        steht auf NULL, bis der eigene Lauf sie fuellt."""
+        cfg, db = mig
+        command.upgrade(cfg, "w0rd57ab1e")
+        with _verbindung(db) as con:
+            _einfuegen(
+                con, "documents", id=1, filename="test.pdf", file_path="data/test.pdf"
+            )
+            _einfuegen(con, "document_pages", id=1, document_id=1, page_number=14)
+            _einfuegen(
+                con,
+                "ocr_results",
+                id=1,
+                document_id=1,
+                document_page_id=1,
+                source="OLLAMA_VISION",
+                text="Seiteninhalt",
+            )
+            _einfuegen(
+                con, "bboxes", id=1, ocr_result_id=1, box_type="ocr", text="Rotary"
+            )
+            _einfuegen(
+                con,
+                "words",
+                bbox_id=1,
+                page_id=1,
+                ord=0,
+                text="Rotary",
+                normalized="rotary",
+            )
+            con.commit()
+
+        command.upgrade(cfg, "head")
+
+        with _verbindung(db) as con:
+            zeile = con.execute(
+                "SELECT text, x1, font_size, tess_conf FROM words WHERE id = 1"
+            ).fetchone()
+        assert zeile["text"] == "Rotary"
+        assert zeile["x1"] is None
+        assert zeile["font_size"] is None
+        assert zeile["tess_conf"] is None
+
+    def test_downgrade_nimmt_spalten_und_marke_weg(self, mig):
+        cfg, db = mig
+        command.upgrade(cfg, "head")
+
+        command.downgrade(cfg, "w0rd57ab1e")
+
+        s = _schema(db)
+        assert not {"x1", "y1", "x2", "y2", "font_size", "tess_conf"} & set(
+            s["spalten"]["words"]
+        )
+        assert "words_geometry_at" not in s["spalten"]["bboxes"]
+        assert _version(db) == "w0rd57ab1e"
+
+
 class TestIdempotenz:
     """Ein zweiter Lauf darf weder Fehler werfen noch Daten anfassen."""
 
