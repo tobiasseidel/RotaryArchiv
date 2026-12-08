@@ -333,6 +333,7 @@ def seite_berechnen(page_id: int, session_factory=None) -> dict:
         "page_id": page_id,
         "fehler": None,
         "box_ids": [],
+        "offen_ohne_woerter": False,
         "updates": [],
         "raum": None,
         "score": None,
@@ -347,14 +348,16 @@ def seite_berechnen(page_id: int, session_factory=None) -> dict:
                 return erg
 
             boxen_rows = session.execute(
-                select(BBox.id, BBox.bbox_pixel)
+                select(BBox.id, BBox.bbox_pixel, BBox.words_extracted_at)
                 .where(BBox.page_id == page_id)
                 .order_by(BBox.id)
             ).all()
             # Alle Boxen der Seite werden markiert, auch die ohne
             # verwertbare Geometrie -- sonst waere die Seite bei jedem
-            # Lauf wieder offen.
+            # Lauf wieder offen. Nur solange nicht, bis keine Box mehr auf
+            # Wortzeilen wartet (siehe _schreibe).
             erg["box_ids"] = [r.id for r in boxen_rows]
+            erg["offen_ohne_woerter"] = any(r[2] is None for r in boxen_rows)
 
             wort_rows = session.execute(
                 select(Word.id, Word.bbox_id, Word.normalized)
@@ -375,7 +378,7 @@ def seite_berechnen(page_id: int, session_factory=None) -> dict:
                 pro_box.setdefault(bbox_id, []).append((wort_id, norm))
 
             kasten = []
-            for bbox_id, bp in boxen_rows:
+            for bbox_id, bp, _words_at in boxen_rows:
                 rect = json.loads(bp) if isinstance(bp, str) else bp
                 if not isinstance(rect, (list, tuple)) or len(rect) != 4:
                     continue
@@ -419,11 +422,25 @@ def _schreibe(session, erg: dict) -> None:
 
     jetzt = datetime.now()
     box_ids = erg["box_ids"]
-    for i in range(0, len(box_ids), FENSTER_BOXEN):
-        chunk = box_ids[i : i + FENSTER_BOXEN]
-        session.execute(
-            sa.update(BBox).where(BBox.id.in_(chunk)).values(words_geometry_at=jetzt)
+    if erg.get("offen_ohne_woerter"):
+        # Solange eine Box der Seite noch auf den Backfill wartet, bleibt
+        # die Seite unmarkiert: die Marke heisst "alle Boxen dieser Seite
+        # haben ihre Geometrie", und die spaeter eintreffenden Wortzeilen
+        # der offenen Box wuerden sonst nie berechnet. Die vorhandenen
+        # Wortzeilen bekommen ihre Position trotzdem -- der naechste Lauf
+        # setzt sie ohnehin neu.
+        logger.debug(
+            "Seite %s nicht markiert -- offene Boxen warten auf den Backfill",
+            erg["page_id"],
         )
+    else:
+        for i in range(0, len(box_ids), FENSTER_BOXEN):
+            chunk = box_ids[i : i + FENSTER_BOXEN]
+            session.execute(
+                sa.update(BBox)
+                .where(BBox.id.in_(chunk))
+                .values(words_geometry_at=jetzt)
+            )
     session.commit()
 
 
@@ -437,6 +454,8 @@ def _fortschritt_verarbeiten(
     else:
         _schreibe(session, erg)
         zaehl["seiten"] += 1
+        if erg.get("offen_ohne_woerter"):
+            zaehl["seiten_offen_geblieben"] += 1
         zaehl["woerter_zugeordnet"] += len(erg["updates"])
         zaehl["db_woerter"] += erg["db_woerter"]
         zaehl["treffer"] += erg["treffer"]
@@ -478,6 +497,7 @@ def _neues_zaehl() -> dict:
     return {
         "offen": 0,
         "seiten": 0,
+        "seiten_offen_geblieben": 0,
         "fehler": 0,
         "woerter_zugeordnet": 0,
         "db_woerter": 0,
@@ -638,6 +658,12 @@ def _zusammenfassung(zaehl: dict, *, trocken: bool) -> None:
             "%s Wortzeilen auf noch offenen Seiten -- Lauf unvollstaendig "
             "oder word_backfill lief nach diesem Lauf",
             f"{zaehl['offen_nachher']:,}",
+        )
+    if zaehl["seiten_offen_geblieben"]:
+        logger.warning(
+            "%s Seiten blieben wegen noch offener Boxen ohne Marke -- "
+            "word_backfill zuerst, der naechste Lauf holt sie nach",
+            f"{zaehl['seiten_offen_geblieben']:,}",
         )
 
 

@@ -2088,30 +2088,100 @@ Testseiten pixelgenau, einschließlich der Canvas-Seite 16.
 
 ### Tests
 
-* `tests/test_ocr/test_word_geometry.py` (21, neu): hOCR-Parser
+* `tests/test_ocr/test_word_geometry.py` (22, neu): hOCR-Parser
   (Anführungszeichen, Leserichtung, Silbentrenn-Fusion, fehlende
   `x_wconf`/`x_size`), Zuordnung (equal/replace/delete), Raumwahl
   (Normalseite → A, Überlauf → S, Gleichstand → A, Umrechnung nach
   0-1000 und pt) und der Lauf mit gefälschtem Bild/hOCR: Marke nach
   Erfolg, Noop beim zweiten Lauf, Fehlerhafte Seite bleibt offen,
-  Fortsetzung nach Abbruch, `--trocken`, `--zuruecksetzen`.
+  Fortsetzung nach Abbruch, `--trocken`, `--zuruecksetzen`, Seite mit
+  offener Box bleibt unmarkiert.
 * `tests/test_core/test_migrations.py` (15): Schema nach `upgrade head`,
   Bestandszeilen überleben den Spaltenzusatz (Geometrie auf NULL),
   Downgrade entfernt Spalten und Marke.
-* Vollsuite **692 grün**, 4 erwartete Alt-Fehler (`test_multibox_region`
+* Vollsuite **706 grün**, 4 erwartete Alt-Fehler (`test_multibox_region`
   ×2, `test_pdf_splitter` ×2); `pre-commit` über alle geänderten Dateien
   grün.
 
-### Später: Reihenfolge auf der Produktiv-Instanz
+## 15. Automatische Nachführung: die Läufe ohne Konsole (08.12.2026)
 
-```bash
-alembic upgrade head
-python -m src.rotary_archiv.ocr.word_backfill     # falls noch nicht geschehen
-python -m src.rotary_archiv.ocr.word_geometry --seiten 20   # Probe
-python -m src.rotary_archiv.ocr.word_geometry     # Volllauf, Default min(4, cpu)
-```
+Die Produktiv-Instanz wird mit Portainer aus git gezogen und **hat keine
+Konsole**, auf der man `python -m src.rotary_archiv.ocr.word_backfill`
+tippen könnte. Was einmalig nach einem Update ansteht, muss deshalb in
+der Routine stecken, die ohnehin beim Container-Start läuft – so wie die
+Alembic-Migrationen, die `run_pending_migrations()` in `main.py`
+beim Start ausführt und deren Zustand `/health` meldet.
+
+### Was gebaut wurde
+
+* **`src/rotary_archiv/core/datenlauf.py`** – dieselbe Kette, nur ohne
+  Handarbeit:
+  1. zweimal zählen, was offen ist (Boxen ohne Wortzeilen, Seiten ohne
+     Geometrie) – bei „nichts offen" ist der Durchlauf ein Noop ohne
+     Fortschrittslog;
+  2. erst `word_backfill`, dann `word_geometry` (die Geometrie hängt an
+     den Wortzeilen);
+  3. Fehler werden ehrlich geloggt und die Routine läuft weiter – ein
+     Fehlschlag des Backfills stoppt die Geometrie nicht, und ein
+     Fehlschlag des ganzen Durchlaufs stoppt das Intervall nicht.
+* **Start + periodisch:** beim App-Start und danach alle 30 Minuten
+  (`AUTO_BACKFILL_INTERVAL_MIN`, `0` = nur beim Start). Der Lauf läuft
+  in einem eigenen Thread hinter der API – der Geometrie-Lauf braucht
+  auf der NAS Stunden und darf `/health` und den ersten Request nicht
+  aufhalten. Eine Sperre verhindert, dass sich Intervall- und
+  Startprüfung überschneiden.
+* **Abschaltbar:** `AUTO_BACKFILL=false`; und bei fehlgeschlagener
+  Migration (`MIGRATION_STATUS["ok"]`) startet gar nichts – ohne
+  passendes Schema wären die Läufe zum Scheitern verurteilt.
+* **Kein `--zuruecksetzen`:** ein Neuaufbau der Worttabelle bleibt eine
+  bewusste Handentscheidung, nie ein Seiteneffekt des Startvorgangs.
+* **Zwei Regeln für die Marken** (gegenüber dem ersten Entwurf geändert,
+  nachdem die Reihenfolge im Betrieb gedacht wurde):
+  * eine **neue Box** hat `words_extracted_at = NULL` und damit auch
+    `words_geometry_at = NULL` – die Seite wird automatisch wieder
+    offen, es braucht keine Zusatzlogik;
+  * **eine Seite wird erst markiert, wenn keine Box mehr auf den
+    Backfill wartet** (`word_geometry.py: _schreibe`). Sonst würde die
+    Marke „alle Boxen dieser Seite haben ihre Geometrie" lügen und die
+    später eintreffenden Wortzeilen der offenen Box bekämen nie eine
+    Position. Die vorhandenen Wortzeilen kriegen ihre Position trotzdem
+    – der nächste Lauf setzt sie ohnehin neu.
+* **Tesseract im Image:** das Docker-Image enthielt nur `poppler-utils`.
+  Ohne das Binary bliebe die Geometrie auf der NAS dauerhaft offen (keine
+  Seite je markiert), deshalb jetzt `tesseract-ocr` mit `deu`/`eng`.
+  Zusätzlich prüft `tesseract_da()` das Binary selbst, bevor ein Lauf
+  anläuft – ohne Binary ein Log-Eintrag statt 3.700 Einzelfehlern.
+
+### Konfiguration (`.env` / compose)
+
+| Variable | Default | Bedeutung |
+|---|---|---|
+| `AUTO_BACKFILL` | `True` | Daten-Läufe ganz ausschalten |
+| `AUTO_BACKFILL_INTERVAL_MIN` | `30` | Intervall in Minuten, `0` = nur beim Start |
+| `AUTO_BACKFILL_WORKER` | `0` | `0` = `min(4, CPU-Kerne)` wie der CLI-Default |
+
+### Tests und Echtdurchlauf
+
+* `tests/test_core/test_datenlauf.py` (13, neu): Noop bei leerem Stand,
+  Zählung, Reihenfolge Backfill → Geometrie, Tesseract-fehlt-Verhalten,
+  Fehler des Backfills stoppt die Geometrie nicht, Sperre (zweiter
+  Durchlauf wird übersprungen), Intervall-Schleife endet bei `0`,
+  Worker-Defaults und die drei Fälle des Startup-Handlers.
+* `test_word_geometry.py` +1: Seite mit offener Box bleibt unmarkiert.
+* Echtdurchlauf gegen den Klon (alles markiert): `boxen_offen 0`,
+  `seiten_offen 0` → Noop in 0,0 s, `tesseract_da(): True`.
+* App-Start mit `TestClient`: Migrationen angewendet (`w0rdg30m3try`),
+  `/health` 200, Daten-Lauf startet ohne Fehler und endet sauber.
+* Vollsuite **706 grün** (4 bekannte Alt-Fehler).
+
+Damit entfallen die Konsolenbefehle für das Deployment: ein `git pull`
+in Portainer (bzw. ein Rebuild des Images, weil sich der Dockerfile
+geändert hat) reicht – Migration, Backfill und Geometrie ziehen beim
+Start selbst nach, die Probe mit `--seiten 20` war ein
+Entwicklungsschritt.
 
 Offen bleibt Punkt 5 der Entscheidungsvorlage (Go/No-Go) –
 Nutzerentscheidung. Als eigener Schritt folgt die **Schriftfamilie**:
 `x_size` deckt nur die Größe, Referenzglyphen für die Familie fehlen
-weiterhin.
+weiterhin. Der Boxentext-Säuberungsschritt (18,3 % Müll, Abschnitt 14)
+ist unabhängig davon nötig.

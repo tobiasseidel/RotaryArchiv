@@ -417,6 +417,26 @@ class TestLauf:
         assert zaehl["woerter_gesamt"] == 0
         assert _offene_seiten(session_factory) == 0
 
+    def test_seite_mit_offener_box_bleibt_unmarkiert(self, lauf):
+        """Eine neue Box ohne Wortzeilen haelt die Seite offen.
+
+        Die Marke heisst "alle Boxen dieser Seite haben ihre Geometrie" --
+        wuerde die Seite trotz der offenen Box markiert, kriegten deren
+        spaeter eintreffende Wortzeilen nie eine Position.
+        """
+        with lauf() as session:
+            box = session.get(BBox, 11)
+            box.words_extracted_at = None  # neu eingetroffen, Backfill lief noch nicht
+            session.commit()
+
+        zaehl = geometrie(lauf)
+
+        assert zaehl["seiten"] == 1
+        assert zaehl["seiten_offen_geblieben"] == 1
+        assert _offene_seiten(lauf) == 1  # Seite bleibt offen
+        # Die vorhandenen Wortzeilen kriegen ihre Position trotzdem.
+        assert all(z.x1 is not None for z in _wortzeilen(lauf))
+
     def test_zuruecksetzen_macht_geometrie_weg_und_woerter_stehen(self, lauf):
         geometrie(lauf)
 

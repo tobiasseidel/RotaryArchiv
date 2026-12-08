@@ -102,6 +102,20 @@ class Settings(BaseSettings):
 
     sqlite_path: str = "./rotary_archiv.db"  # Pfad zur SQLite-DB
 
+    # Automatische Daten-Laeufe (Wort-Backfill + Wort-Geometrie).
+    #
+    # Die Produktiv-Instanz wird mit Portainer aus git gezogen und hat keine
+    # Konsole, auf der man `python -m ...` tippen koennte. Deshalb zieht
+    # dieselbe Routine wie die Alembic-Migrationen beim Start nach, was
+    # offen ist, und prueft danach im Intervall nach (neue Boxen vom
+    # Worker). Beide Laeufe sind zustandsagnostisch: sie stoppen selbst,
+    # wenn nichts offen ist, und sind beliebig oft ausfuehrbar.
+    auto_backfill: bool = True  # .env: AUTO_BACKFILL=false
+    auto_backfill_interval_min: int = (
+        30  # 0 = nur beim Container-Start pruefen, nicht periodisch
+    )
+    auto_backfill_worker: int = 0  # 0 = min(4, CPU-Kerne), wie der CLI-Default
+
     @property
     def database_url(self) -> str:
         """Database Connection URL (PostgreSQL oder SQLite)"""

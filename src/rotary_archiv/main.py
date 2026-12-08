@@ -26,7 +26,7 @@ from src.rotary_archiv.api import (
     v1,
 )
 from src.rotary_archiv.api import settings as settings_api
-from src.rotary_archiv.config import Settings
+from src.rotary_archiv.config import Settings, settings
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +147,33 @@ async def run_pending_migrations():
             db.close()
     except Exception as e:
         logger.warning(f"Admin-Erstellung übersprungen: {e}")
+
+
+@app.on_event("startup")
+async def start_datenlauf():
+    """Backfill und Wort-Geometrie nachziehen, wenn noch offen ist.
+
+    Die Produktiv-Instanz wird mit Portainer aus git gezogen und hat keine
+    Konsole -- dieselbe Regel wie bei den Alembic-Migrationen: beim Start
+    pruefen, was offen ist, nachziehen, danach im Intervall nachlegen
+    (AUTO_BACKFILL_INTERVAL_MIN). Die Laeufe laufen im Hintergrund
+    hinter der API: der Geometrie-Lauf braucht auf der NAS Stunden und
+    darf /health und den ersten Request nicht aufhalten.
+    """
+    if not settings.auto_backfill:
+        logger.info("AUTO_BACKFILL=false -- Daten-Laeufe ausgeschaltet")
+        return
+    if not MIGRATION_STATUS["ok"]:
+        # Ohne passendes Schema sind die Laeufe zum Scheitern verurteilt
+        # (z.B. fehlen die Spalten, die sie schreiben wollen).
+        logger.warning(
+            "Daten-Laeufe uebersprungen, weil die Alembic-Migration "
+            "fehlgeschlagen ist (Schema und Code passen nicht zusammen)"
+        )
+        return
+    from src.rotary_archiv.core.datenlauf import starten
+
+    starten()
 
 
 # Request Logging Middleware
