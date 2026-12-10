@@ -5,6 +5,7 @@ API Endpoints für OCR-Verarbeitung
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from src.rotary_archiv.api.auth import require_permission
 from src.rotary_archiv.api.schemas import (
     JobBatchError,
     JobBatchRequest,
@@ -18,6 +19,7 @@ from src.rotary_archiv.api.schemas import (
 )
 from src.rotary_archiv.core.database import get_db
 from src.rotary_archiv.core.models import OCRJob, OCRJobStatus
+from src.rotary_archiv.core.permissions import Permissions
 from src.rotary_archiv.services import ocr_service
 from src.rotary_archiv.services.ocr_service import (
     DocumentNotFoundError,
@@ -38,6 +40,7 @@ async def process_ocr(
     language: str = "deu+eng",
     use_correction: bool = False,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.OCR_JOB_START)),
 ):
     """
     Startet OCR-Verarbeitung für ein Dokument
@@ -98,6 +101,7 @@ def create_ocr_job(
     document_id: int,
     job_data: OCRJobCreate,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.OCR_JOB_START)),
 ):
     """
     Erstellt einen neuen OCR-Job (Status: PENDING)
@@ -143,7 +147,11 @@ def get_ocr_jobs(
 
 
 @router.post("/jobs/{job_id}/prioritize")
-def prioritize_job(job_id: int, db: Session = Depends(get_db)):
+def prioritize_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.OCR_JOB_MANAGE)),
+):
     """
     Setze einen Job als nächstes auszuführen (höchste Priorität)
 
@@ -225,6 +233,7 @@ def get_queue_status(
 def batch_update_jobs(
     request: JobBatchRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.OCR_JOB_MANAGE)),
 ):
     """
     Batch-Operationen auf mehreren Jobs: Abbrechen, Neustart, Pausieren, Fortsetzen, Archivieren.

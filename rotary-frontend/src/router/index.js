@@ -29,7 +29,9 @@ const routes = [
     path: '/admin/upload',
     name: 'upload',
     component: () => import('@/views/V11Upload.vue'),
-    meta: { requiresAuth: true }
+    // Hochladen braucht DOCUMENT_CREATE (admin/editor); viewer sieht den
+    // Punkt in der Navigation nicht und darf die Route nicht erreichen.
+    meta: { requiresAuth: true, requiresEditor: true }
   },
   {
     path: '/admin/queue',
@@ -47,7 +49,8 @@ const routes = [
     path: '/admin/users',
     name: 'users',
     component: () => import('@/views/V14Users.vue'),
-    meta: { requiresAuth: true }
+    // Benutzerverwaltung ist admin-only (USER_LIST/CREATE/UPDATE/DELETE).
+    meta: { requiresAuth: true, requiresAdmin: true }
   },
   {
     path: '/admin/units',
@@ -112,6 +115,16 @@ router.beforeEach(async (to, from, next) => {
   // Geschützte Routes
   if (to.meta.requiresAuth && !authStore.isAuthenticated) {
     return next({ name: 'login', query: { redirect: to.fullPath } })
+  }
+
+  // Rollen-Routen. Die Navigation zeigt nur das, was die Rolle darf -- hier
+  // wird der Direktaufruf über die URL abgefangen (sonst wäre /admin/users
+  // für viewer erreichbar und scheiterte erst im Backend mit 403).
+  if (to.meta.requiresAdmin && !authStore.isAdmin) {
+    return next({ name: 'admin' })
+  }
+  if (to.meta.requiresEditor && !authStore.isEditor) {
+    return next({ name: 'admin' })
   }
 
   // Gast-Routes (z.B. Login) - wenn bereits angemeldet, weiterleiten

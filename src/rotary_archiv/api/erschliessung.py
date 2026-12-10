@@ -15,6 +15,7 @@ import httpx
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.rotary_archiv.api.auth import require_admin, require_permission
 from src.rotary_archiv.content.entities import EntityType
 from src.rotary_archiv.content.image_cache import ImageCacheService
 from src.rotary_archiv.content.wikidata_sync import (
@@ -27,6 +28,7 @@ from src.rotary_archiv.content.wikidata_sync import (
 )
 from src.rotary_archiv.core.database import get_db
 from src.rotary_archiv.core.models import DocumentPage, ErschliessungsBox
+from src.rotary_archiv.core.permissions import Permissions
 from src.rotary_archiv.core.triplestore import ROTARY, get_triplestore
 from src.rotary_archiv.wikidata.matcher import WikidataMatcher
 
@@ -405,6 +407,7 @@ def create_erschliessungs_box(
     page_id: int,
     body: ErschliessungsBoxCreate,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """Erschließungs-Box auf der Seite anlegen (entity oder beleg)."""
     page = _get_page_or_404(db, page_id)
@@ -488,6 +491,7 @@ def update_erschliessungs_box(
     box_id: int,
     body: ErschliessungsBoxUpdate,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """Erschließungs-Box aktualisieren (partiell)."""
     box = _get_box_or_404(db, page_id, box_id)
@@ -504,6 +508,7 @@ def delete_erschliessungs_box(
     page_id: int,
     box_id: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """Erschließungs-Box löschen."""
     box = _get_box_or_404(db, page_id, box_id)
@@ -562,6 +567,7 @@ def set_main_image_for_box(
     box_id: int,
     body: SetMainImageBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     box = _get_box_or_404(db, page_id, box_id)
     if box.box_type != "entity" or not box.entity_uri:
@@ -710,6 +716,7 @@ def save_place_link(
     box_id: int,
     body: PlaceLinkBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """Ort-Relation speichern: subject --wdt:Pxxx--> place inkl. Box/Seite als Beleg."""
     box = _get_box_or_404(db, page_id, box_id)
@@ -769,6 +776,7 @@ def delete_place_link(
     page_id: int,
     box_id: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """Ort-Relation an dieser Box löschen (Statement(s) über belegtIn der Box entfernen)."""
     box = _get_box_or_404(db, page_id, box_id)
@@ -1040,6 +1048,7 @@ def update_box_entity_details(
     box_id: int,
     body: UpdateEntityDetailsBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """Interne Entity-Daten der verknüpften Person oder Ort aktualisieren."""
     box = _get_box_or_404(db, page_id, box_id)
@@ -1129,6 +1138,7 @@ def sync_box_entity_from_wikidata(
     box_id: int,
     body: SyncFromWikidataBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_WIKIDATA)),
 ):
     """Verknüpfte Entity-Box: Person aus Wikidata laden und im internen Store aktualisieren."""
     box = _get_box_or_404(db, page_id, box_id)
@@ -1223,6 +1233,7 @@ def assign_entity_to_box(
     box_id: int,
     body: AssignBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_WIKIDATA)),
 ):
     """
     Entity-Box zuordnen: entweder entity_uri (aus internem Store) oder wikidata_id.
@@ -1411,6 +1422,7 @@ def set_place_coordinates(
     box_id: int,
     body: PlaceCoordinatesBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """
     Koordinaten eines Orts setzen (nach „Zur Karte“ und Marker setzen).
@@ -1449,6 +1461,7 @@ def set_place_coordinates(
 def debug_list_all_triples(
     page_id: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_admin),
 ):
     """Alle Einträge aus dem Triple-Store auslesen (für Debug: Verknüpfung sichtbar?)."""
     _get_page_or_404(db, page_id)
@@ -1470,6 +1483,7 @@ def set_beleg_for_box(
     box_id: int,
     body: BelegBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """Beleg-Box: Aussage (Subjekt, Prädikat, Objekt) mit dieser Box als Quelle speichern."""
     box = _get_box_or_404(db, page_id, box_id)
@@ -1531,6 +1545,7 @@ def create_membership_event(
     box_id: int,
     body: MembershipBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """Mitgliedschafts-Ereignis erstellen: erstellt Beleg-Box mit rotary:wirdTeilVon."""
     entity_box = _get_box_or_404(db, page_id, box_id)

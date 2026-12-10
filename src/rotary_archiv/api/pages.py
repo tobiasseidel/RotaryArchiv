@@ -115,6 +115,7 @@ class ExportJobListItem(BaseModel):
 def export_pages_pdf(
     request: ExportPdfRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_EXPORT)),
 ):
     """
     Stellt einen mehrseitigen PDF-Export in die Worker-Queue.
@@ -206,6 +207,7 @@ def list_export_jobs(
 def download_export_job(
     job_id: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_EXPORT)),
 ):
     """Download der fertigen PDF-Datei (nur bei COMPLETED)."""
     job = db.query(OCRJob).filter(OCRJob.id == job_id).first()
@@ -256,6 +258,7 @@ def extract_pages(
     document_id: int,
     output_format: str = "image",  # Standard: "image" für Vorschau
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_EXTRACT)),
 ):
     """
     Extrahiere Seiten aus einem PDF-Dokument
@@ -460,6 +463,7 @@ def measure_deskew_batch(
         None, description="Optional: nur Seiten dieses Dokuments"
     ),
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_EXPORT)),
 ):
     """
     Misst den Seitenwinkel (Skew) für alle Seiten, die noch keinen deskew_angle haben,
@@ -1410,6 +1414,7 @@ def set_deskew_angle(
     page_id: int,
     request: SetDeskewAngleRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_EXPORT)),
 ):
     """Setzt oder entfernt den Deskew-Winkel einer Seite manuell."""
     page = db.query(DocumentPage).filter(DocumentPage.id == page_id).first()
@@ -1514,7 +1519,11 @@ def get_page_skew_lines(page_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/merge")
-def merge_pages(request: MergePagesRequest, db: Session = Depends(get_db)):
+def merge_pages(
+    request: MergePagesRequest,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_EXTRACT)),
+):
     """
     Füge mehrere Seiten zu einem Dokument zusammen
 
@@ -1740,6 +1749,7 @@ def get_page_inspect(
 def export_page_pdf(
     page_id: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_EXPORT)),
 ):
     """
     Exportiert eine Seite als PDF: Original-Hintergrund plus durchsuchbarer,

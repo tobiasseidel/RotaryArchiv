@@ -24,6 +24,7 @@ except ImportError:
 
 from sqlalchemy import func as sqlfunc
 
+from src.rotary_archiv.api.auth import require_permission
 from src.rotary_archiv.config import settings
 from src.rotary_archiv.core.bbox import save_bboxes
 from src.rotary_archiv.core.database import get_db
@@ -35,6 +36,7 @@ from src.rotary_archiv.core.models import (
     OCRResult,
     OCRSource,
 )
+from src.rotary_archiv.core.permissions import Permissions
 from src.rotary_archiv.utils.file_handler import get_file_path
 from src.rotary_archiv.utils.ocr_result_loading import (
     get_best_ocr_result_with_bbox_for_page,
@@ -405,6 +407,7 @@ async def confirm_bbox(
     page_id: int,
     bbox_index: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Manuelle Bestätigung einer BBox
@@ -462,6 +465,7 @@ async def reject_bbox(
     page_id: int,
     bbox_index: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Manuelle Ablehnung einer BBox
@@ -519,6 +523,7 @@ async def ignore_bbox(
     page_id: int,
     bbox_index: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Ignoriere eine BBox (z.B. wenn es ein Fehler ist wie Ausschnitt von Nachbarseite)
@@ -576,6 +581,7 @@ async def delete_bbox(
     page_id: int,
     bbox_index: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Löscht eine BBox dauerhaft aus bbox_data.
@@ -625,6 +631,7 @@ async def update_bbox(
     bbox_index: int,
     request: UpdateBBoxRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Aktualisiert die Koordinaten einer BBox (bbox_pixel) und/oder Notiz-Felder.
@@ -733,6 +740,7 @@ async def update_bbox(
 async def batch_change_status(
     request: BatchChangeStatusRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Ändert den Review-Status mehrerer BBoxen in einem Batch.
@@ -846,6 +854,7 @@ async def batch_change_status(
 async def batch_discard_and_recalc(
     request: BatchDiscardAndRecalcRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Verwirft OCR-Inhalte mehrerer BBoxen und erstellt Review-Jobs für Neuberechnung.
@@ -1020,6 +1029,7 @@ async def batch_discard_and_recalc(
 async def create_llm_sight_jobs(
     request: LlmSightJobsRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Erstellt LLM-Sicht-Jobs für die angegebenen Seiten/BBoxen.
@@ -1062,6 +1072,7 @@ async def create_llm_sight_jobs(
 async def batch_delete(
     request: BatchDeleteRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Löscht mehrere BBoxen in einem Batch.
@@ -1575,6 +1586,7 @@ async def save_reviewed_bbox(
     bbox_index: int,
     request: SaveReviewedBBoxRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Speichere manuell überprüften und bearbeiteten Text einer BBox
@@ -1638,6 +1650,7 @@ async def set_bbox_text(
     bbox_index: int,
     request: SetBBoxTextRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Setzt den Text einer BBox (z. B. für Batch „Text füllen“).
@@ -1692,6 +1705,7 @@ async def test_bbox_review(
     page_id: int,
     bbox_index: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Manueller Test-Review für eine einzelne BBox
@@ -1799,6 +1813,7 @@ async def test_bbox_review(
 async def create_review_job(
     page_id: int,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Erstelle einen Review-Job für die gesamte Seite (verarbeitet alle BBoxes)
@@ -1895,6 +1910,7 @@ async def add_new_bbox(
     page_id: int,
     request: AddBBoxRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Füge eine neue manuell erstellte BBox hinzu
@@ -2053,6 +2069,7 @@ async def add_multiple_bboxes(
     page_id: int,
     request: AddMultipleBBoxesRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.PAGE_REVIEW)),
 ) -> dict[str, Any]:
     """
     Erkenne automatisch mehrere BBoxen in einem gezeichneten Bereich.

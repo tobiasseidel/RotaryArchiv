@@ -8,12 +8,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from src.rotary_archiv.api.auth import require_permission
 from src.rotary_archiv.core.database import get_db
 from src.rotary_archiv.core.models import (
     Document,
     DocumentPage,
     ErschliessungsBox,
 )
+from src.rotary_archiv.core.permissions import Permissions
 from src.rotary_archiv.core.triplestore import ROTARY, get_triplestore
 from src.rotary_archiv.wikidata.matcher import WikidataMatcher
 
@@ -188,6 +190,7 @@ def get_entity_details(
 def update_entity(
     entity_id: str,
     body: EntityUpdateBody,
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """
     Person oder Place direkt im Triplestore aktualisieren (globales Editieren ohne Box).
@@ -447,6 +450,7 @@ def list_places(
 def update_place_coordinates(
     place_id: str,
     body: PlaceCoordinatesBody,
+    _user=Depends(require_permission(Permissions.ERSCHLIESSUNG_EDIT)),
 ):
     """
     Koordinaten eines Orts setzen (z. B. aus Erschließungskarte oder „Zur Karte“).
@@ -488,6 +492,7 @@ def list_notes(
     ),
     limit: int = Query(100, ge=1, le=1000, description="Maximale Anzahl Notizen"),
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.NOTE_VIEW_ALL)),
 ):
     """
     Alle Notiz-Boxen aus neuer bboxes Tabelle abrufen.

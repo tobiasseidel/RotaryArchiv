@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 
+from src.rotary_archiv.api.auth import require_admin, require_permission
 from src.rotary_archiv.config import settings
 from src.rotary_archiv.core.bbox import update_bbox_with_metrics
 from src.rotary_archiv.core.database import SessionLocal, get_db
@@ -22,6 +23,7 @@ from src.rotary_archiv.core.models import (
     OCRJobStatus,
     OCRResult,
 )
+from src.rotary_archiv.core.permissions import Permissions
 from src.rotary_archiv.utils.ocr_result_loading import (
     get_best_ocr_result_with_bbox_for_page,
 )
@@ -83,7 +85,10 @@ def get_quality_config():
 
 
 @router.get("/debug/stats")
-def get_quality_stats(db: Session = Depends(get_db)):
+def get_quality_stats(
+    db: Session = Depends(get_db),
+    _user=Depends(require_admin),
+):
     """
     Debug-Endpoint: Zeigt Statistiken zu Qualitätsmetriken.
     Nur erreichbar, wenn in der Konfiguration DEBUG=True ist.
@@ -850,7 +855,11 @@ def get_page_quality_metrics(page_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/pages/{page_id}/compute", response_model=QualityJobCreateResponse)
-def create_quality_job(page_id: int, db: Session = Depends(get_db)):
+def create_quality_job(
+    page_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.QUALITY_MANAGE)),
+):
     """
     Erstellt einen Quality-Job für eine einzelne Seite.
 
@@ -909,6 +918,7 @@ def batch_create_quality_jobs(
         None, description="Optional: nur für dieses Dokument"
     ),
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.QUALITY_MANAGE)),
 ):
     """
     Erstellt Quality-Jobs für alle Seiten mit bbox_data (inkl. Seiten die bereits Metriken haben = Nachberechnung).
@@ -1047,6 +1057,7 @@ def batch_create_quality_jobs(
 def create_bbox_quality_recalc_job(
     request: BBoxRecalcRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.QUALITY_MANAGE)),
 ):
     """
     Erstellt einen Job zur Nachberechnung von black_pixels / black_pixels_per_char
@@ -1175,7 +1186,10 @@ def _run_backfill_metrics():
 
 
 @router.post("/backfill-metrics", response_model=BackfillResponse)
-def trigger_backfill_metrics(background_tasks: BackgroundTasks):
+def trigger_backfill_metrics(
+    background_tasks: BackgroundTasks,
+    _user=Depends(require_admin),
+):
     """
     Startet einen Hintergrund-Task, der alle Metriken (char_count, chars_per_1k_px,
     left_pct, black_pixels, etc.) für bestehende BBoxen berechnet und metrics_stale=False setzt.
@@ -1442,7 +1456,11 @@ def get_persistent_regions(
     "/pages/{page_id}/persistent-region-compute",
     response_model=QualityJobCreateResponse,
 )
-def create_persistent_region_quality_job(page_id: int, db: Session = Depends(get_db)):
+def create_persistent_region_quality_job(
+    page_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.QUALITY_MANAGE)),
+):
     """Erstellt einen Persistent-Region-Quality-Job für eine einzelne Seite."""
     page = db.query(DocumentPage).filter(DocumentPage.id == page_id).first()
     if not page:
@@ -1488,6 +1506,7 @@ def create_persistent_region_quality_job(page_id: int, db: Session = Depends(get
 def batch_create_persistent_region_jobs(
     document_id: int | None = Query(None, description="Optional: nur dieses Dokument"),
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.QUALITY_MANAGE)),
 ):
     """Erstellt Persistent-Region-Quality-Jobs für alle Seiten mit mindestens einer persistente Region."""
     pages_with_bbox = (
@@ -1571,6 +1590,7 @@ def create_persistent_region_re_recognize_job(
     page_id: int,
     body: ReRecognizeSingleRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.QUALITY_MANAGE)),
 ):
     """Erstellt einen Re-OCR-mehrstufig-Job für eine persistente Region auf der Seite."""
     page = db.query(DocumentPage).filter(DocumentPage.id == page_id).first()
@@ -1627,6 +1647,7 @@ def create_persistent_region_re_recognize_job(
 def create_persistent_region_re_recognize_batch(
     body: ReRecognizeBatchRequest,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.QUALITY_MANAGE)),
 ):
     """Erstellt Re-OCR-mehrstufig-Jobs für alle angegebenen (page_id, region_bbox_index)."""
     if not body.items:

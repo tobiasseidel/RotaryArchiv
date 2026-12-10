@@ -176,7 +176,9 @@ export const useAdminStore = defineStore('admin', () => {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newPassword)
+      // Objekt statt rohem String: das Backend erwartet { password } und
+      // prueft die Mindestlaenge (6) serverseitig.
+      body: JSON.stringify({ password: newPassword })
     })
     if (!response.ok) {
       const err = await response.json()

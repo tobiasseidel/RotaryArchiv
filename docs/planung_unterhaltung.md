@@ -115,9 +115,21 @@ Der Nutzer hat eine Sammlung an Unterlagen eines Rotary Clubs:
 
 ### Authentifizierung
 
-- **Phase 1**: Keine Auth (User ist Hauptnutzer)
-- **Später**: Einfache Auth für ausgewählte Nutzer
-- **Langfristig**: Möglicherweise mehr Nutzer
+- **Stand (Multi-User Phase 1 „Sicherheit")**: Session-Cookie-Login mit
+  drei Rollen (`admin`/`editor`/`viewer`), Rechte-Matrix in
+  `src/rotary_archiv/core/permissions.py`.
+  - Alle Daten-Router verlangen eine Anmeldung (Router-Dependency in
+    `main.py`); feingranulare Rollen-Checks (`require_permission(...)`)
+    stehen pro Schreib-Endpunkt in den `api/*`-Dateien.
+  - Ausnahmen bewusst öffentlich: `/auth/login`, `/auth/logout`,
+    `/health`, Swagger und **`/api/v1/*`** (Besucher-Seite ohne Login).
+  - Benutzer werden vom Admin angelegt (`/admin/users`), kein
+    Self-Service. `is_active=false` sperrt Login und bestehende Session
+    sofort.
+  - Abdeckungstest `tests/test_api/test_auth_schutz.py` prüft jede Route
+    ohne Session – neue Endpunkte können nicht offen bleiben.
+- **Nächste Phasen**: Nutzer-Symptome (Suchen, Notizen), dann
+  Zusammenarbeit (geteilte Notizen, Zuweisungen).
 
 ### Konfiguration
 

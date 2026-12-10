@@ -14,6 +14,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from src.rotary_archiv.api.auth import get_current_user
 from src.rotary_archiv.api.pages import require_page_view
 from src.rotary_archiv.core.database import get_db
 from src.rotary_archiv.core.models import (
@@ -47,11 +48,16 @@ def _db():
         yield session
 
     app.dependency_overrides[get_db] = _override_db
+    # Zusätzlich zum Seiten-Check überschreibt main.py jetzt die Router
+    # mit Depends(get_current_user) -- ohne diesen Override kommt jeder
+    # Aufruf als 401 zurück, bevor require_page_view überhaupt greift.
+    app.dependency_overrides[get_current_user] = lambda: None
     app.dependency_overrides[require_page_view] = lambda: None
     try:
         yield session
     finally:
         app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(require_page_view, None)
         session.close()
         engine.dispose()

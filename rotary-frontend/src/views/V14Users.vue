@@ -19,7 +19,8 @@ const newUser = ref({
 const editData = ref({
   display_name: '',
   role: '',
-  password: ''
+  password: '',
+  is_active: true
 })
 
 const resetPasswordData = ref({
@@ -58,7 +59,8 @@ function openEdit(user) {
   editData.value = {
     display_name: user.display_name,
     role: user.role,
-    password: ''
+    password: '',
+    is_active: user.is_active
   }
   showEditModal.value = true
 }
@@ -67,7 +69,8 @@ async function saveEdit() {
   try {
     const payload = {
       display_name: editData.value.display_name,
-      role: editData.value.role
+      role: editData.value.role,
+      is_active: editData.value.is_active
     }
     if (editData.value.password) {
       payload.password = editData.value.password
@@ -209,6 +212,13 @@ async function deleteUser(user) {
           <div class="field-group">
             <label class="field-label">Neues Passwort (optional)</label>
             <input v-model="editData.password" type="password" class="field-input" placeholder="Leer lassen für keine Änderung" />
+          </div>
+          <div class="field-group">
+            <label class="checkbox-line">
+              <input v-model="editData.is_active" type="checkbox" />
+              <span>Aktiv – darf sich anmelden</span>
+            </label>
+            <p class="field-hint">Deaktivieren hält den Zugang sofort an (auch bei bestehender Session), ohne den Benutzer zu löschen.</p>
           </div>
           <div class="modal-actions">
             <button @click="showEditModal = false" class="cancel-btn">Abbrechen</button>

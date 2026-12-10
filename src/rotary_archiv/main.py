@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 import time
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -215,20 +215,42 @@ if scans_dir.exists():
 
 
 # Routen
+#
+# Schutzmodell (Multi-User):
+# * ``/auth/*`` braucht keinen Router-Schutz: /login muss offen sein, die
+#   uebrigen Endpunkte tragen ihre eigene Dependency (require_admin usw.).
+# * ``/api/v1/*`` bleibt oeffentlich -- die Besucher-Seite (Home, Person,
+#   Dokument, Geschichte, Suche) laeuft ohne Anmeldung darueber.
+# * ALLE uebrigen Router verlangen eine Anmeldung. Das ist die
+#   Auffangebene: bisher waren review, erschliessung, ocr, quality,
+#   settings und Teile von pages ohne jede Auth-Dependency -- also ohne
+#   Login les- und schreibbar. Die feingranularen Rollen-Regeln (wer darf
+#   schreiben?) stehen weiterhin pro Endpunkt als require_permission(...)
+#   und werden hier NICHT ersetzt, nur ergaenzt.
+#   Der Abdeckungstest tests/test_api/test_auth_schutz.py prueft jede
+#   Route ohne Session -- so kann kein neuer Endpunkt offen bleiben.
+_anmeldung = Depends(auth.get_current_user)
+
 app.include_router(auth.router, tags=["auth"])
-app.include_router(documents.router, tags=["documents"])
-app.include_router(pages.router, tags=["pages"])
-app.include_router(ocr.router, tags=["ocr"])
-app.include_router(review.router, tags=["review"])
-app.include_router(quality.router, tags=["quality"])
-app.include_router(erschliessung.router, prefix="/api/pages", tags=["erschliessung"])
+app.include_router(documents.router, tags=["documents"], dependencies=[_anmeldung])
+app.include_router(pages.router, tags=["pages"], dependencies=[_anmeldung])
+app.include_router(ocr.router, tags=["ocr"], dependencies=[_anmeldung])
+app.include_router(review.router, tags=["review"], dependencies=[_anmeldung])
+app.include_router(quality.router, tags=["quality"], dependencies=[_anmeldung])
+app.include_router(
+    erschliessung.router,
+    prefix="/api/pages",
+    tags=["erschliessung"],
+    dependencies=[_anmeldung],
+)
 app.include_router(
     erschliessung_overview.router,
     tags=["erschliessung-overview"],
+    dependencies=[_anmeldung],
 )
-app.include_router(stories.router, tags=["stories"])
-app.include_router(notes.router, tags=["notes"])
-app.include_router(settings_api.router, tags=["settings"])
+app.include_router(stories.router, tags=["stories"], dependencies=[_anmeldung])
+app.include_router(notes.router, tags=["notes"], dependencies=[_anmeldung])
+app.include_router(settings_api.router, tags=["settings"], dependencies=[_anmeldung])
 
 # Public API v1 (unabhängig vom Admin-Backend)
 app.include_router(v1.router, tags=["public-api"])

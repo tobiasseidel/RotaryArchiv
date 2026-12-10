@@ -9,9 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.rotary_archiv.api.auth import require_permission
 from src.rotary_archiv.config import settings as app_config
 from src.rotary_archiv.core.database import get_db
 from src.rotary_archiv.core.models import AppSetting, Document, DocumentUnit
+from src.rotary_archiv.core.permissions import Permissions
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +77,10 @@ class OcrSightSettingsBody(BaseModel):
 
 
 @router.get("/ocr-sight")
-def get_ocr_sight_settings(db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_ocr_sight_settings(
+    db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.SETTINGS_VIEW)),
+) -> dict[str, Any]:
     """
     Liest die Einstellungen für OCR-Sichtung (LLM-Sichtung).
     Falls keine gespeichert: Defaults aus Config.
@@ -133,6 +138,7 @@ class ContentAnalysisSettingsBody(BaseModel):
 @router.get("/content-analysis")
 def get_content_analysis_settings_endpoint(
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.SETTINGS_VIEW)),
 ) -> dict[str, Any]:
     """Liest die Einstellungen für Content-Analyse (Review-Quote)."""
     return get_content_analysis_settings(db)
@@ -142,6 +148,7 @@ def get_content_analysis_settings_endpoint(
 def put_content_analysis_settings(
     body: ContentAnalysisSettingsBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.SETTINGS_UPDATE)),
 ) -> dict[str, Any]:
     """Speichert die Einstellungen für Content-Analyse."""
     row = db.query(AppSetting).filter(AppSetting.key == CONTENT_ANALYSIS_KEY).first()
@@ -162,6 +169,7 @@ def put_content_analysis_settings(
 def put_ocr_sight_settings(
     body: OcrSightSettingsBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.SETTINGS_UPDATE)),
 ) -> dict[str, Any]:
     """
     Speichert die Einstellungen für OCR-Sichtung.
@@ -214,6 +222,7 @@ def _to_names_string(items: list[str]) -> str:
 def merge_ocr_sight_from_units(
     body: MergeFromUnitsBody,
     db: Session = Depends(get_db),
+    _user=Depends(require_permission(Permissions.SETTINGS_UPDATE)),
 ) -> dict[str, Any]:
     """
     Übernimmt extracted_phrases und extracted_names aus den document_units eines

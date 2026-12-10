@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from src.rotary_archiv.api.schemas import (
     LoginRequest,
     LoginResponse,
+    PasswordReset,
     ProfileUpdate,
     UserCreate,
     UserResponse,
@@ -315,13 +316,13 @@ def delete_user_detail(
 @router.post("/users/{user_id}/reset-password")
 def reset_password(
     user_id: int,
-    password: str,
+    data: PasswordReset,
     db: Session = Depends(get_db),
     _user: User = Depends(require_permission(Permissions.USER_RESET_PASSWORD)),
 ):
     """Passwort zurücksetzen."""
     try:
-        update_user(db, user_id, password=password)
+        update_user(db, user_id, password=data.password)
         return {"message": "Passwort erfolgreich zurückgesetzt"}
     except UserNotFoundError as err:
         raise HTTPException(

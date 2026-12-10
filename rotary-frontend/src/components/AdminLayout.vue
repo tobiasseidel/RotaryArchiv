@@ -45,12 +45,16 @@ function submitSearch() {
   }
 }
 
-const navGroups = [
+// Navigation nach Rolle. Die Backend-Rechte stehen in
+// core/permissions.py; hier geht es nur darum, dem Nutzer nicht zu zeigen,
+// was er ohnehin nicht darf (viewer darf nicht hochladen, nur admin darf
+// Benutzer verwalten). Gruppen ohne sichtbare Punkte fallen weg.
+const NAV_ITEMS = [
   {
     label: 'Dokumente',
     items: [
       { path: '/admin/dokumente', label: 'Übersicht', icon: '☰' },
-      { path: '/admin/upload', label: 'Upload', icon: '↑' },
+      { path: '/admin/upload', label: 'Upload', icon: '↑', minRolle: 'editor' },
       { path: '/admin/queue', label: 'Queue', icon: '◉' },
     ]
   },
@@ -90,10 +94,23 @@ const navGroups = [
   {
     label: 'System',
     items: [
-      { path: '/admin/users', label: 'Benutzer', icon: '☺' },
+      { path: '/admin/users', label: 'Benutzer', icon: '☺', minRolle: 'admin' },
     ]
   }
 ]
+
+function sichtbar(item) {
+  if (item.minRolle === 'admin') return authStore.isAdmin
+  if (item.minRolle === 'editor') return authStore.isEditor
+  return true
+}
+
+const navGroups = computed(() =>
+  NAV_ITEMS.map((gruppe) => ({
+    ...gruppe,
+    items: gruppe.items.filter(sichtbar)
+  })).filter((gruppe) => gruppe.items.length > 0)
+)
 </script>
 
 <template>

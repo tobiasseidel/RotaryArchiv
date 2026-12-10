@@ -645,6 +645,19 @@ class UserUpdate(BaseModel):
     password: str | None = Field(default=None, min_length=6)
 
 
+class PasswordReset(BaseModel):
+    """Passwort eines Benutzers zurücksetzen (Admin).
+
+    Als Body statt als Query-Parameter: ein Passwort gehoert nicht in die
+    URL -- die steht sonst in Browser-Historie und Server-Logs. Vorher
+    verlangte der Endpunkt `password` als Query und das Frontend schickte
+    einen JSON-Body, was konsequent 422 ergab (Button "Passwort
+    zurücksetzen" funktionierte nie).
+    """
+
+    password: str = Field(..., min_length=6)
+
+
 class ProfileUpdate(BaseModel):
     """Eigenes Profil aktualisieren"""
 
