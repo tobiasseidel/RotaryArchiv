@@ -1,11 +1,21 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
+// ── Public-Frontend vorerst abgeschaltet ──────────────────────────────────
+// Die Besucher-Seite (Home, Person, Dokument, Geschichte, Suche) ist ein
+// Entwurf und noch nicht publizierbar. Deshalb: ohne Anmeldung landet man
+// auf /login (die erste Seite ist der Login-Screen), nach dem Login
+// kommt erstmal das Admin-Panel. Die Frontseite selbst ist fuer ALLE
+// Rollen erreichbar, sobald man angemeldet ist (das Logo im AdminLayout
+// fuehrt hin). Das Backend /api/v1/* bleibt vorerst oeffentlich --
+// gesperrt ist hier nur die Darbietung.
 const routes = [
   {
     path: '/',
     name: 'home',
-    component: () => import('@/views/V01Home.vue')
+    component: () => import('@/views/V01Home.vue'),
+    // Ohne Anmeldung: Login-Screen (siehe Hinweis oben).
+    meta: { requiresAuth: true }
   },
   {
     path: '/login',
@@ -79,15 +89,27 @@ const routes = [
   {
     path: '/person/:slug',
     name: 'person',
-    component: () => import('@/views/V03Person.vue')
+    component: () => import('@/views/V03Person.vue'),
+    meta: { requiresAuth: true }
   },
   {
     path: '/dokument/:id',
     name: 'document',
-    component: () => import('@/views/V04Document.vue')
+    component: () => import('@/views/V04Document.vue'),
+    meta: { requiresAuth: true }
   },
-  { path: '/suche', name: 'search', component: () => import('@/views/V05Search.vue') },
-  { path: '/geschichte/:slug', name: 'story', component: () => import('@/views/V02Story.vue') },
+  {
+    path: '/suche',
+    name: 'search',
+    component: () => import('@/views/V05Search.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/geschichte/:slug',
+    name: 'story',
+    component: () => import('@/views/V02Story.vue'),
+    meta: { requiresAuth: true }
+  },
   // Phase 2 (auskommentierte Platzhalter)
   // { path: '/epochen', name: 'epochs', component: () => import('@/views/V02Epochs.vue') },
   // { path: '/karte', name: 'map', component: () => import('@/views/V06Map.vue') },

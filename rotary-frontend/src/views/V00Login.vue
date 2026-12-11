@@ -1,9 +1,10 @@
 <script setup>
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 
 const username = ref('')
@@ -17,7 +18,20 @@ async function handleLogin() {
 
   try {
     await authStore.login(username.value, password.value)
-    router.push('/admin')
+    // Nach dem Login erstmal das Admin-Panel. Ausnahme: wenn man von
+    // einer konkreten Seite zum Login geschickt wurde (redirect-Query),
+    // geht es dorthin zurueck -- nur die Startseite (/) selbst ist kein
+    // Redirect-Ziel, die landet sonst sofort wieder vor der Frontseite
+    // statt im Admin-Panel.
+    const redirect = route.query.redirect
+    const ziel =
+      typeof redirect === 'string' &&
+      redirect.startsWith('/') &&
+      !redirect.startsWith('//') &&
+      redirect !== '/'
+        ? redirect
+        : '/admin'
+    router.push(ziel)
   } catch (e) {
     error.value = e.message || 'Anmeldung fehlgeschlagen'
   } finally {
