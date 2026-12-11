@@ -3,8 +3,10 @@ Review API-Endpoints für Bounding Box Review
 """
 
 from datetime import datetime
+import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 import uuid
@@ -46,6 +48,32 @@ from src.rotary_archiv.utils.pdf_utils import extract_page_as_image
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/review", tags=["review"])
+
+
+def _crop_cache_dir() -> Path:
+    """Ordner für gecachte Crop-Previews.
+
+    Liegt neben dem bestehenden Image-Cache (`image_cache_path`, Standard
+    `./data/image_cache`) → Standard `./data/preview_cache`.
+    """
+    cache_dir = Path(settings.image_cache_path).resolve().parent / "preview_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def _write_crop_cache(cache_path: Path, img) -> None:
+    """Crop-Bild atomar in die Cache-Datei schreiben.
+
+    Zuerst in eine `.tmp`-Datei, dann `os.replace` - so kann beim Absturz
+    keine unvollständige PNG-Datei im Cache liegen bleiben.
+    """
+    tmp_path = cache_path.with_name(cache_path.name + ".tmp")
+    try:
+        img.save(tmp_path, "PNG")
+        os.replace(tmp_path, cache_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
 
 
 def _create_quality_job_if_needed(page_id: int, db: Session) -> None:
@@ -1242,10 +1270,8 @@ async def get_bbox_crop_preview(
         border: Linienstärke des roten Rahmens in Pixeln (z. B. 1 für dünn)
 
     Returns:
-        FileResponse mit dem Crop-Bild
+        FileResponse mit dem Crop-Bild (gecacht)
     """
-    import tempfile
-
     from fastapi.responses import FileResponse
 
     # Hole Seite
@@ -1276,6 +1302,37 @@ async def get_bbox_crop_preview(
         raise HTTPException(status_code=404, detail="BBox-Index außerhalb des Bereichs")
 
     bbox_item = bbox_list[bbox_index]
+
+    # Cache: Dateiname enthält alle Parameter, die das Crop-Bild bestimmen
+    # (Padding, Rahmenstärke, BBox-Daten und OCR-Bild-Dimensionen → Hash).
+    cache_padding = max(0, min(200, padding))
+    cache_border = max(1, min(20, border))
+    cache_key = json.dumps(
+        {
+            "bboxes": bbox_list,
+            "width": ocr_result.image_width,
+            "height": ocr_result.image_height,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:8]
+    cache_path = _crop_cache_dir() / (
+        f"crop_{page_id}_{bbox_index}_{cache_padding}_{cache_border}_{digest}.png"
+    )
+    headers = {"Cache-Control": "private, max-age=86400"}
+
+    def _crop_response() -> FileResponse:
+        return FileResponse(
+            path=str(cache_path),
+            media_type="image/png",
+            filename=f"bbox_{bbox_index}_crop.png",
+            headers=headers,
+        )
+
+    # Cache-Treffer: direkt ausliefern, kein Rendering nötig
+    if cache_path.exists():
+        return _crop_response()
 
     # Erstelle Preview-Bild immer on-the-fly mit Padding und Box-Grenzen
     # (ignoriere Debug-Crops, da diese kein Padding haben)
@@ -1460,16 +1517,9 @@ async def get_bbox_crop_preview(
                     width=1,
                 )
 
-        # Speichere temporär
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as temp_file:
-            cropped_image.save(temp_file.name, "PNG")
-            temp_path = temp_file.name
-
-        return FileResponse(
-            path=temp_path,
-            media_type="image/png",
-            filename=f"bbox_{bbox_index}_crop.png",
-        )
+        # In die Cache-Datei schreiben und ausliefern
+        _write_crop_cache(cache_path, cropped_image)
+        return _crop_response()
     except Exception as e:
         logger.error(f"Fehler beim Erstellen des Crop-Previews: {e}", exc_info=True)
         raise HTTPException(

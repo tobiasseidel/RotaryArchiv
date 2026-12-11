@@ -8,6 +8,10 @@ const API_BASE = '/api/v1'
 export function useSearch() {
   const loading = ref(false)
   const error = ref(null)
+  // Schutz gegen Race Conditions: eine langsamere ältere Suche darf weder
+  // loading auf false setzen noch ihre Ergebnisse/Fehler zurücklegen,
+  // während eine neuere noch läuft.
+  let seq = 0
 
   function searchLocal(term, epoch) {
     const q = term.toLowerCase().trim()
@@ -51,6 +55,7 @@ export function useSearch() {
   }
 
   async function search(term, epoch) {
+    const req = ++seq
     loading.value = true
     error.value = null
     try {
@@ -62,12 +67,14 @@ export function useSearch() {
       const query = new URLSearchParams(params).toString()
       const res = await fetch(`${API_BASE}/search?${query}`)
       if (!res.ok) throw new Error('Suche fehlgeschlagen')
-      return await res.json()
+      const data = await res.json()
+      if (req !== seq) return [] // abgelaengerte Suche verwerfen
+      return data
     } catch (e) {
-      error.value = e.message
+      if (req === seq) error.value = e.message
       throw e
     } finally {
-      loading.value = false
+      if (req === seq) loading.value = false
     }
   }
 

@@ -21,6 +21,10 @@ const PAGE_SIZE = 50
 const pages = ref([])
 const total = ref(0)
 const loading = ref(false)
+// True, wenn eine Neu-Auflistung läuft (ohne „Mehr laden"): die alte
+// Liste bleibt stehen, bis die neue da ist -- deshalb braucht die Liste
+// eigenen Ladehinweis, sonst sieht man beim Wechsel alte Treffer.
+const refreshing = ref(false)
 const loadError = ref(null)
 const selectedId = ref(null)
 
@@ -99,6 +103,9 @@ const contextBack = computed(() => contextBackLocation(route.query))
 const contextCountLabel = computed(() => {
   if (!inContext.value) return `Gesamtliste · ${total.value} Seiten`
   if (context.value.type === 'search') {
+    // Während des Ladens sind hits/hitsTotal bereits auf 0 -- ohne diesen
+    // Zweig stünde hier mitten in der Suche „0 Treffer", als gäbe es keine.
+    if (loading.value) return 'Suche lädt …'
     const loaded = pages.value.length
     const where = searchTruncated.value
       ? `auf den ersten ${loaded} von ${total.value} Seiten`
@@ -106,6 +113,7 @@ const contextCountLabel = computed(() => {
     const weg = suchWegLabel.value ? ` · ${suchWegLabel.value}` : ''
     return `${hitsTotal.value} Treffer ${where}${weg}`
   }
+  if (loading.value) return 'Lädt …'
   if (context.value.type === 'unit') return `${total.value} Seiten in dieser Unit`
   if (context.value.type === 'story') {
     return `${total.value} Seiten mit Quellenbelegen`
@@ -164,8 +172,14 @@ function buildParams(offset) {
   return params
 }
 
+// laeuft. Ergebnisse aus abgelaengerten Aufrufen werden verworfen:
+// sonst kann eine langsamere alte Suche die neuere ueberschreiben.
+let loadSeq = 0
+
 async function loadPages({ append = false } = {}) {
+  const req = ++loadSeq
   loading.value = true
+  if (!append) refreshing.value = true
   loadError.value = null
   if (!append) {
     hits.value = []
@@ -174,7 +188,7 @@ async function loadPages({ append = false } = {}) {
   }
   try {
     if (isSearchContext.value && !append) {
-      await loadSearchContext()
+      await loadSearchContext(req)
       return
     }
     const params = buildParams(append ? pages.value.length : 0)
@@ -184,6 +198,7 @@ async function loadPages({ append = false } = {}) {
     }
     if (!res.ok) throw new Error(`Seitenliste konnte nicht geladen werden (${res.status})`)
     const data = await res.json()
+    if (req !== loadSeq) return // zwischenzeitlich neu gestartet
     total.value = data.total || 0
     const list = data.pages || []
     pages.value = append ? [...pages.value, ...list] : list
@@ -194,13 +209,17 @@ async function loadPages({ append = false } = {}) {
       if (titled) contextTitle.value = docLabel(list[0])
     }
   } catch (e) {
+    if (req !== loadSeq) return // alter Fehler, nicht mehr relevant
     loadError.value = e.message || 'Seitenliste konnte nicht geladen werden'
     if (!append) {
       pages.value = []
       total.value = 0
     }
   } finally {
-    loading.value = false
+    if (req === loadSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
@@ -208,7 +227,7 @@ async function loadPages({ append = false } = {}) {
  * Volltextsuche (ctx=search): eine Liste mit Trefferseiten plus einer
  * flachen Trefferliste mit Region-ID für den Box-Fokus.
  */
-async function loadSearchContext() {
+async function loadSearchContext(req) {
   const term = String(route.query.q || '').trim()
   if (!term) throw new Error('Kein Suchbegriff angegeben')
 
@@ -220,6 +239,7 @@ async function loadSearchContext() {
   if (!res.ok) throw new Error(`Suche konnte nicht geladen werden (${res.status})`)
 
   const data = await res.json()
+  if (req !== loadSeq) return // abgelaengerte Suche -- nicht ueberschreiben
   pages.value = data.pages || []
   hits.value = data.hits || []
   hitsTotal.value = data.total_hits || 0
@@ -467,7 +487,7 @@ onMounted(async () => {
 
       <div class="pages-layout">
         <aside class="pages-panel" aria-label="Seitenliste">
-          <div v-if="loading && !pages.length" class="list-state">Lade Seiten…</div>
+          <div v-if="loading && (!pages.length || refreshing)" class="list-state">Lade Seiten…</div>
           <div v-else-if="loadError" class="list-state list-error">{{ loadError }}</div>
           <div v-else-if="!pages.length" class="list-state">Keine Seiten gefunden</div>
 

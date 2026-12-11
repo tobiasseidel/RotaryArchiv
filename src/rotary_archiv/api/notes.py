@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from src.rotary_archiv.api.auth import require_permission
+from src.rotary_archiv.api.auth import get_current_user, require_permission
 from src.rotary_archiv.core.database import get_db
-from src.rotary_archiv.core.models import BBox, User
+from src.rotary_archiv.core.models import BBox, DocumentPage, User
 from src.rotary_archiv.core.permissions import Permissions
 
 router = APIRouter(prefix="/api/notes", tags=["notes"])
@@ -27,6 +27,9 @@ class NoteCreate(BaseModel):
 class NoteUpdate(BaseModel):
     text: str | None = None
     shared: bool | None = None
+    page_id: int | None = None
+    # Übernahme der Autorenschaft (nur Admin oder herrenlose Notiz)
+    note_author: str | None = None
 
 
 class NoteResponse(BaseModel):
@@ -40,13 +43,27 @@ class NoteResponse(BaseModel):
     document_id: int | None = None
     page_number: int | None = None
     filename: str | None = None
+    mine: bool
+    assignable: bool
 
 
 # ─── Helpers ────────────────────────────────────────────────────────────────
 
 
-def _note_to_response(bbox: BBox) -> NoteResponse:
-    """BBox (note) → NoteResponse mit Document-Info"""
+def _is_orphan_note(bbox: BBox, db: Session) -> bool:
+    """Notiz ist herrenlos: kein Autor (Migration) oder ein Anzeigename
+    bzw. ein Username, zu dem kein User-Konto mehr existiert."""
+    if not bbox.note_author:
+        return True
+    return db.query(User.id).filter(User.username == bbox.note_author).first() is None
+
+
+def _note_to_response(bbox: BBox, user: User, db: Session) -> NoteResponse:
+    """BBox (note) → NoteResponse mit Document-Info
+
+    `mine`/`assignable` brauchen den angemeldeten Nutzer: jede Notiz ist
+    sichtbar, aber nur eigene dürfen geändert und herrenlose übernommen werden.
+    """
     document_id = None
     page_number = None
     filename = None
@@ -72,6 +89,8 @@ def _note_to_response(bbox: BBox) -> NoteResponse:
         document_id=document_id,
         page_number=page_number,
         filename=filename,
+        mine=bbox.note_author == user.username,
+        assignable=user.role == "admin" or _is_orphan_note(bbox, db),
     )
 
 
@@ -108,7 +127,7 @@ def create_note(
     db.add(bbox)
     db.commit()
     db.refresh(bbox)
-    return _note_to_response(bbox)
+    return _note_to_response(bbox, user, db)
 
 
 @router.get("/me", response_model=list[NoteResponse])
@@ -124,15 +143,17 @@ def list_my_notes(
     )
     if shared_only:
         q = q.filter(BBox.shared.is_(True))
-    return [_note_to_response(b) for b in q.order_by(BBox.created_at.desc()).all()]
+    return [
+        _note_to_response(b, user, db) for b in q.order_by(BBox.created_at.desc()).all()
+    ]
 
 
 @router.get("/shared", response_model=list[NoteResponse])
 def list_shared_notes(
     db: Session = Depends(get_db),
-    _user: User = Depends(require_permission(Permissions.NOTE_VIEW_SHARED)),
+    user: User = Depends(get_current_user),
 ):
-    """Alle geteilten Notizen (Editor/Admin)."""
+    """Alle geteilten Notizen - künftig für alle Rollen nach Anmeldung."""
     notes = (
         db.query(BBox)
         .filter(
@@ -142,7 +163,25 @@ def list_shared_notes(
         .order_by(BBox.created_at.desc())
         .all()
     )
-    return [_note_to_response(b) for b in notes]
+    return [_note_to_response(b, user, db) for b in notes]
+
+
+@router.get("/all", response_model=list[NoteResponse])
+def list_all_notes(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """ALLE Notizen - ohne shared-/Autor-Filter (nur Anmeldung nötig).
+
+    Steht vor `GET /{note_id}`, sonst würde die int-Route `/all` abfangen.
+    """
+    notes = (
+        db.query(BBox)
+        .filter(BBox.box_type == "note")
+        .order_by(BBox.created_at.desc())
+        .all()
+    )
+    return [_note_to_response(b, user, db) for b in notes]
 
 
 @router.get("/{note_id}", response_model=NoteResponse)
@@ -155,7 +194,7 @@ def get_note(
     bbox = _get_note_or_404(note_id, db)
     if bbox.note_author != user.username and user.role != "admin":
         raise HTTPException(status_code=403, detail="Kein Zugriff auf diese Notiz")
-    return _note_to_response(bbox)
+    return _note_to_response(bbox, user, db)
 
 
 @router.patch("/{note_id}", response_model=NoteResponse)
@@ -165,19 +204,39 @@ def update_note(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission(Permissions.NOTE_UPDATE_OWN)),
 ):
-    """Notiz bearbeiten oder teilen/un-teilen."""
+    """Notiz bearbeiten, auf andere Seite verknüpfen oder herrenlose Notiz übernehmen."""
     bbox = _get_note_or_404(note_id, db)
-    if bbox.note_author != user.username:
+    is_admin = user.role == "admin"
+
+    # Übernahme der Autorenschaft: Admin darf immer, jede:r darf herrenlose
+    # Notizen (NULL-Autor oder Username ohne User-Konto) übernehmen.
+    if body.note_author is not None:
+        if not is_admin and not _is_orphan_note(bbox, db):
+            raise HTTPException(
+                status_code=403, detail="Nur der Eigentümer darf bearbeiten"
+            )
+        bbox.note_author = body.note_author
+
+    # Alles andere bleibt beim Eigentümer (wie bisher - auch für Admins)
+    if (
+        body.text is not None or body.shared is not None or body.page_id is not None
+    ) and bbox.note_author != user.username:
         raise HTTPException(
             status_code=403, detail="Nur der Eigentümer darf bearbeiten"
         )
+
+    if body.page_id is not None:
+        page = db.query(DocumentPage).filter(DocumentPage.id == body.page_id).first()
+        if not page:
+            raise HTTPException(status_code=404, detail="Seite nicht gefunden")
+        bbox.page_id = body.page_id
     if body.text is not None:
         bbox.note_text = body.text
     if body.shared is not None:
         bbox.shared = body.shared
     db.commit()
     db.refresh(bbox)
-    return _note_to_response(bbox)
+    return _note_to_response(bbox, user, db)
 
 
 @router.delete("/{note_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -207,7 +266,7 @@ def share_note(
     bbox.shared = True
     db.commit()
     db.refresh(bbox)
-    return _note_to_response(bbox)
+    return _note_to_response(bbox, user, db)
 
 
 @router.post("/{note_id}/unshare", response_model=NoteResponse)
@@ -225,4 +284,4 @@ def unshare_note(
     bbox.shared = False
     db.commit()
     db.refresh(bbox)
-    return _note_to_response(bbox)
+    return _note_to_response(bbox, user, db)

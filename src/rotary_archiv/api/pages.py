@@ -5,6 +5,7 @@ API Endpoints für Dokument-Seiten
 from datetime import datetime
 import json
 import logging
+import os
 from pathlib import Path
 import tempfile
 import traceback
@@ -1091,12 +1092,43 @@ def get_page_viewer(
         ) from exc
 
 
+def _preview_cache_dir() -> Path:
+    """Ordner für gecachte Vorschau-Bilder.
+
+    Liegt neben dem bestehenden Image-Cache (`image_cache_path`, Standard
+    `./data/image_cache`) → Standard `./data/preview_cache`.
+    """
+    cache_dir = Path(settings.image_cache_path).resolve().parent / "preview_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def _write_preview_cache(cache_path: Path, img) -> None:
+    """Vorschau-Bild atomar in die Cache-Datei schreiben.
+
+    Zuerst in eine `.tmp`-Datei, dann `os.replace` - so kann beim Absturz
+    keine unvollständige PNG-Datei im Cache liegen bleiben (die würde
+    sonst dauerhaft ausgeliefert).
+    """
+    tmp_path = cache_path.with_name(cache_path.name + ".tmp")
+    try:
+        img.save(tmp_path, "PNG")
+        os.replace(tmp_path, cache_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+
 @router.get("/{page_id}/preview")
 def get_page_preview(
     page_id: int, thumbnail: bool = False, db: Session = Depends(get_db)
 ):
     """
-    Hole Vorschau-Bild einer Seite
+    Hole Vorschau-Bild einer Seite (gecacht)
+
+    Die Cache-Datei liegt unter `data/preview_cache/` und trägt alle
+    Render-Parameter im Namen (`preview_{page_id}_{deskew*100}[_thumb].png`),
+    damit eine geänderte Deskew-Angabe automatisch invalidiert.
 
     Args:
         page_id: ID der Seite
@@ -1108,21 +1140,41 @@ def get_page_preview(
             status_code=status.HTTP_404_NOT_FOUND, detail="Seite nicht gefunden"
         )
 
+    # Parameter, die das gerenderte Bild beeinflussen → alle im Cache-Namen
+    deskew = page.deskew_angle or 0.0
+    make_thumb = bool(thumbnail and PIL_AVAILABLE)
+    cache_name = f"preview_{page_id}_{int(round(deskew * 100))}"
+    if make_thumb:
+        cache_name += "_thumb"
+    cache_path = _preview_cache_dir() / f"{cache_name}.png"
+    headers = {"Cache-Control": "private, max-age=86400"}
+    download_name = f"page_{page.page_number}{'_thumb' if make_thumb else ''}.png"
+
+    def _png_response() -> FileResponse:
+        return FileResponse(
+            path=str(cache_path),
+            media_type="image/png",
+            filename=download_name,
+            headers=headers,
+        )
+
+    # Cache-Treffer: direkt ausliefern, kein Rendering nötig
+    if cache_path.exists():
+        return _png_response()
+
+    def _render_png(img) -> FileResponse:
+        _write_preview_cache(cache_path, img)
+        return _png_response()
+
     # Wenn deskew_angle gesetzt: laden, begradigen (Drehpunkt 0,0), ggf. Thumbnail, ausliefern
     if page.deskew_angle is not None:
         img = _load_page_as_pil(page, db, dpi=150)
         img = deskew_image(img, page.deskew_angle)
-        if thumbnail and PIL_AVAILABLE:
+        if make_thumb:
             from src.rotary_archiv.utils.pdf_utils import create_page_thumbnail
 
             img = create_page_thumbnail(img, size=(200, 200))
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as f:
-            img.save(f.name, "PNG")
-            return FileResponse(
-                path=f.name,
-                media_type="image/png",
-                filename=f"page_{page.page_number}.png",
-            )
+        return _render_png(img)
 
     # Prüfe ob Seite ein file_path hat (extrahierte Seite) oder virtuell ist
     if page.file_path:
@@ -1144,6 +1196,7 @@ def get_page_preview(
                 path=str(file_path),
                 media_type=page.file_type,
                 filename=f"page_{page.page_number}.{file_path.suffix[1:]}",
+                headers=headers,
             )
     else:
         # Virtuelle Seite - extrahiere direkt aus PDF
@@ -1173,22 +1226,13 @@ def get_page_preview(
             img = extract_page_as_image(str(pdf_path), page.page_number, dpi=150)
 
             # Wenn Thumbnail gewünscht
-            if thumbnail and PIL_AVAILABLE:
+            if make_thumb:
                 from src.rotary_archiv.utils.pdf_utils import create_page_thumbnail
 
                 thumbnail_size = 200
                 img = create_page_thumbnail(img, size=(thumbnail_size, thumbnail_size))
 
-            # Speichere temporär
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as temp_file:
-                img.save(temp_file.name, "PNG")
-                temp_path = temp_file.name
-
-            return FileResponse(
-                path=temp_path,
-                media_type="image/png",
-                filename=f"page_{page.page_number}.png",
-            )
+            return _render_png(img)
         except Exception as e:
             logging.error(
                 f"Fehler beim Extrahieren der Seite aus PDF: {e}", exc_info=True
@@ -1221,7 +1265,7 @@ def get_page_preview(
                     img = images[0]
 
                     # Wenn Thumbnail gewünscht
-                    if thumbnail and PIL_AVAILABLE:
+                    if make_thumb:
                         from src.rotary_archiv.utils.pdf_utils import (
                             create_page_thumbnail,
                         )
@@ -1231,18 +1275,7 @@ def get_page_preview(
                             img, size=(thumbnail_size, thumbnail_size)
                         )
 
-                    # Speichere temporär
-                    with tempfile.NamedTemporaryFile(
-                        delete=False, suffix=".png"
-                    ) as temp_file:
-                        img.save(temp_file.name, "PNG")
-                        temp_path = temp_file.name
-
-                    return FileResponse(
-                        path=temp_path,
-                        media_type="image/png",
-                        filename=f"page_{page.page_number}.png",
-                    )
+                    return _render_png(img)
         except Exception as e:
             logging.warning(f"PDF zu Bild Konvertierung fehlgeschlagen: {e}")
             # Fallback: PDF direkt zurückgeben
@@ -1250,6 +1283,7 @@ def get_page_preview(
                 path=str(file_path),
                 media_type="application/pdf",
                 filename=f"page_{page.page_number}.pdf",
+                headers=headers,
             )
 
     # Bestimme Media-Type für Bilder
@@ -1257,7 +1291,7 @@ def get_page_preview(
         media_type = f"image/{page.file_type}"
 
         # Wenn Thumbnail gewünscht und es ein Bild ist
-        if thumbnail and PIL_AVAILABLE:
+        if make_thumb:
             try:
                 img = Image.open(file_path)
                 # Erstelle Thumbnail (200x200px)
@@ -1266,18 +1300,7 @@ def get_page_preview(
                 thumbnail_size = 200
                 img = create_page_thumbnail(img, size=(thumbnail_size, thumbnail_size))
 
-                # Speichere Thumbnail temporär
-                with tempfile.NamedTemporaryFile(
-                    delete=False, suffix=".png"
-                ) as temp_file:
-                    img.save(temp_file.name, "PNG")
-                    temp_path = temp_file.name
-
-                return FileResponse(
-                    path=temp_path,
-                    media_type="image/png",
-                    filename=f"page_{page.page_number}_thumb.png",
-                )
+                return _render_png(img)
             except ImportError:
                 # PIL nicht verfügbar, verwende Original
                 pass
@@ -1292,6 +1315,7 @@ def get_page_preview(
         path=str(file_path),
         media_type=media_type,
         filename=f"page_{page.page_number}.{page.file_type}",
+        headers=headers,
     )
 
 

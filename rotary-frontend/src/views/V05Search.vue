@@ -17,15 +17,20 @@ const authStore = useAuthStore()
 const query = ref('')
 const results = ref([])
 const hasSearched = ref(false)
+// Reihenfolge der Suchen: nur die jüngste darf results schreiben.
+let searchSeq = 0
 
 async function doSearch() {
   const q = query.value.trim()
   if (!q) return
+  const req = ++searchSeq
   hasSearched.value = true
   try {
-    results.value = await search(q)
+    const treffer = await search(q)
+    if (req !== searchSeq) return // abgelaengert
+    results.value = treffer
   } catch {
-    results.value = []
+    if (req === searchSeq) results.value = []
   }
 }
 
@@ -41,6 +46,7 @@ watch(() => route.query.q, (q) => {
     query.value = q
     doSearch()
   } else {
+    searchSeq++ // laufende Suche brechen: sie darf results nicht mehr setzen
     query.value = ''
     results.value = []
     hasSearched.value = false

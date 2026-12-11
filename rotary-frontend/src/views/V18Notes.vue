@@ -7,10 +7,11 @@ const authStore = useAuthStore()
 
 const notes = ref([])
 const sharedNotes = ref([])
+const allNotes = ref([])
 const loading = ref(false)
 const message = ref(null)
 const messageType = ref(null)
-const filterTab = ref('mine') // 'mine' | 'shared'
+const filterTab = ref('mine') // 'mine' | 'shared' | 'all'
 const showCreateModal = ref(false)
 const editingNote = ref(null)
 const showStoryModal = ref(false)
@@ -30,14 +31,16 @@ onMounted(async () => {
 async function loadNotes() {
   loading.value = true
   try {
-    const [myRes, sharedRes] = await Promise.all([
+    // Alle drei Listen sind fuer jede Rolle abrufbar (Richtung:
+    // „Alles sehen, eigene Notizen schreiben").
+    const [myRes, sharedRes, allRes] = await Promise.all([
       fetch('/api/notes/me', { credentials: 'include' }),
-      (authStore.isAdmin || authStore.isEditor)
-        ? fetch('/api/notes/shared', { credentials: 'include' })
-        : Promise.resolve({ ok: true, json: () => [] })
+      fetch('/api/notes/shared', { credentials: 'include' }),
+      fetch('/api/notes/all', { credentials: 'include' }),
     ])
     if (myRes.ok) notes.value = await myRes.json()
     if (sharedRes.ok) sharedNotes.value = await sharedRes.json()
+    if (allRes.ok) allNotes.value = await allRes.json()
   } finally {
     loading.value = false
   }
@@ -57,7 +60,9 @@ function openCreate() {
 
 function openEdit(note) {
   editingNote.value = note
-  formData.value = { text: note.text, shared: note.shared }
+  // page_id mitfuehren: sonst geht die Seitenzuordnung beim Bearbeiten
+  // verloren (PATCH hatte nur text gesendet).
+  formData.value = { text: note.text, page_id: note.page_id || null }
   showCreateModal.value = true
 }
 
@@ -68,7 +73,12 @@ async function saveNote() {
         method: 'PATCH',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: formData.value.text })
+        // page_id immer mitschicken: null = „keine Aenderung" im Backend,
+        // ein Wert heisst „auf diese Seite legen".
+        body: JSON.stringify({
+          text: formData.value.text,
+          page_id: formData.value.page_id || null
+        })
       })
       if (!res.ok) throw new Error('Fehler beim Speichern')
       showMessage('Notiz aktualisiert')
@@ -153,6 +163,26 @@ async function deleteNote(note) {
   }
 }
 
+/** Herrenlose oder fremde Notiz uebernehmen -- wird dann „meine". */
+async function assignNote(note) {
+  try {
+    const res = await fetch(`/api/notes/${note.id}`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note_author: authStore.user?.username })
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err.detail || 'Übernahme fehlgeschlagen')
+    }
+    showMessage('Notiz übernommen – sie liegt jetzt in „Meine Notizen"')
+    await loadNotes()
+  } catch (err) {
+    showMessage(err.message, 'error')
+  }
+}
+
 function formatDate(dateStr) {
   if (!dateStr) return '-'
   return new Date(dateStr).toLocaleString('de-DE', {
@@ -161,9 +191,11 @@ function formatDate(dateStr) {
   })
 }
 
-const displayedNotes = computed(() =>
-  filterTab.value === 'mine' ? notes.value : sharedNotes.value
-)
+const displayedNotes = computed(() => {
+  if (filterTab.value === 'shared') return sharedNotes.value
+  if (filterTab.value === 'all') return allNotes.value
+  return notes.value
+})
 </script>
 
 <template>
@@ -182,23 +214,32 @@ const displayedNotes = computed(() =>
           @click="filterTab = 'mine'"
         >Meine Notizen ({{ notes.length }})</button>
         <button
-          v-if="authStore.isAdmin || authStore.isEditor"
           :class="['tab', filterTab === 'shared' && 'active']"
           @click="filterTab = 'shared'"
         >Geteilte Notizen ({{ sharedNotes.length }})</button>
+        <button
+          :class="['tab', filterTab === 'all' && 'active']"
+          @click="filterTab = 'all'"
+        >Alle Notizen ({{ allNotes.length }})</button>
       </div>
 
       <div v-if="loading" class="loading">Lade Notizen...</div>
 
       <div v-else-if="displayedNotes.length === 0" class="empty-state">
-        {{ filterTab === 'mine' ? 'Noch keine Notizen erstellt' : 'Keine geteilten Notizen' }}
+        {{
+          filterTab === 'mine'
+            ? 'Noch keine Notizen erstellt'
+            : filterTab === 'shared'
+              ? 'Keine geteilten Notizen'
+              : 'Keine Notizen vorhanden'
+        }}
       </div>
 
       <div v-else class="notes-list">
         <div v-for="note in displayedNotes" :key="note.id" class="note-card">
           <div class="note-header">
             <div class="note-meta">
-              <span class="note-author">{{ note.note_author }}</span>
+              <span class="note-author">{{ note.note_author || 'herrenlos' }}</span>
               <span v-if="note.filename" class="note-doc">
                 {{ note.filename }}
                 <span v-if="note.page_number">, S. {{ note.page_number }}</span>
@@ -212,12 +253,24 @@ const displayedNotes = computed(() =>
           </div>
           <div class="note-text">{{ note.text }}</div>
           <div class="note-actions">
-            <button @click="openEdit(note)" class="action-btn">Bearbeiten</button>
-            <button v-if="note.shared" @click="openStoryModal(note)" class="action-btn">Zu Story</button>
-            <button @click="toggleShare(note)" class="action-btn">
-              {{ note.shared ? 'Zurückziehen' : 'Teilen' }}
-            </button>
-            <button @click="deleteNote(note)" class="action-btn danger">Löschen</button>
+            <!-- Eigene Notizen: volle Kontrolle. Fremde Notizen sind
+                 schreibgeschuetzt (das Backend liefert sonst 403) -- dort
+                 gibt es nur die Uebernahme, solange die Notiz herrenlos
+                 ist (bzw. man Admin ist). -->
+            <template v-if="note.mine">
+              <button @click="openEdit(note)" class="action-btn">Bearbeiten</button>
+              <button v-if="note.shared" @click="openStoryModal(note)" class="action-btn">Zu Story</button>
+              <button @click="toggleShare(note)" class="action-btn">
+                {{ note.shared ? 'Zurückziehen' : 'Teilen' }}
+              </button>
+              <button @click="deleteNote(note)" class="action-btn danger">Löschen</button>
+            </template>
+            <button
+              v-else-if="note.assignable"
+              @click="assignNote(note)"
+              class="action-btn"
+              title="Notiz uebernehmen und als eigene weiterfuehren"
+            >Mir zuweisen</button>
           </div>
         </div>
       </div>
@@ -232,14 +285,28 @@ const displayedNotes = computed(() =>
             <textarea v-model="formData.text" class="field-textarea" rows="6" placeholder="Deine Notiz..."></textarea>
           </div>
 
-          <div v-if="!editingNote" class="field-group">
-            <label class="field-label">Seiten-ID (optional)</label>
-            <input v-model.number="formData.page_id" type="number" class="field-input" placeholder="Seiten-ID" />
+          <div class="field-group">
+            <label class="field-label">Seiten-ID</label>
+            <input
+              v-model.number="formData.page_id"
+              type="number"
+              class="field-input"
+              placeholder="z. B. 1234"
+            />
+            <p class="field-hint">
+              Wofuer die Notiz gelten soll – z. B. die Seiten-ID aus der
+              Seitenliste. Beim Bearbeiten laesst sich die Zuordnung
+              aendern.
+            </p>
           </div>
 
           <div class="modal-actions">
             <button @click="showCreateModal = false" class="cancel-btn">Abbrechen</button>
-            <button @click="saveNote" class="save-btn">
+            <button
+              @click="saveNote"
+              class="save-btn"
+              :disabled="!editingNote && !formData.page_id"
+            >
               {{ editingNote ? 'Speichern' : 'Erstellen' }}
             </button>
           </div>
@@ -483,6 +550,13 @@ const displayedNotes = computed(() =>
 .field-input:focus, .field-textarea:focus {
   outline: none;
   border-color: var(--color-epoch-primary);
+}
+
+.field-hint {
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+  color: var(--color-stub);
+  margin: var(--space-xs) 0 0;
 }
 
 .modal-actions {

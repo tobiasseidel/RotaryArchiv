@@ -4600,9 +4600,10 @@
                 const loadingSpan = document.getElementById('bbox-preview-loading-' + id);
 
                 if (img && loadingSpan) {
-                    // Füge Timestamp hinzu, um Cache-Bypass zu erzwingen
-                    const timestamp = new Date().getTime();
-                    const previewUrl = `${API_BASE}/api/review/pages/${item.page_id}/bboxes/${item.bbox_index}/crop-preview?t=${timestamp}`;
+                    // Ohne Zeitstempel: der Endpunkt cached jetzt
+                    // (Cache-Datei + Cache-Control), ein eigener
+                    // Cache-Bypass würde den Cache wirkungslos machen.
+                    const previewUrl = `${API_BASE}/api/review/pages/${item.page_id}/bboxes/${item.bbox_index}/crop-preview`;
 
                     // Setze onload Handler
                     img.onload = function() {
