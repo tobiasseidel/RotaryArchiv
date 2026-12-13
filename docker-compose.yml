@@ -23,7 +23,21 @@ services:
       - OLLAMA_TIMEOUT_SECONDS=${OLLAMA_TIMEOUT_SECONDS:-7200}
       - API_HOST=${API_HOST:-0.0.0.0}
       - API_PORT=${API_PORT:-8000}
-      - DEBUG=${DEBUG:-True}
+      # DEBUG ausserhalb der Entwicklung: True schreibt SQL- und
+      # Request-Traces ins Log und aktiviert /docs. Fuer eine oeffentliche
+      # Instanz False (in .env.docker hinterlegt).
+      - DEBUG=${DEBUG:-False}
+      # Haertung fuer den Internet-Betrieb -- die Werte kommen aus der
+      # Portainer-Stack-Umgebung (NICHT aus .env.docker, diese Datei liegt
+      # im Git):
+      #   AUTH_SECRET_KEY: Pflicht vor dem Exponieren, sonst antwortet das
+      #     Login mit 503 (Standardwert im Repo waere ein Offenlegungsrisko).
+      #   HTTPS_ONLY=True: nur hinter Reverse Proxy mit TLS verwenden.
+      #   PUBLIC_ORIGIN=https://...: nur noetig, wenn die API separat
+      #     (anderer Origin) erreichbar sein soll.
+      - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+      - HTTPS_ONLY=${HTTPS_ONLY:-False}
+      - PUBLIC_ORIGIN=${PUBLIC_ORIGIN:-}
       # Automatische Daten-Laeufe (Wort-Backfill + Wort-Geometrie): beim
       # Start und danach im Intervall nachziehen -- die Instanz hat keine
       # Konsole. INTERVAL_MIN=0 prueft nur beim Start. Beide Laeufe sind

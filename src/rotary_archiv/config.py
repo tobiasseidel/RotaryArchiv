@@ -67,6 +67,17 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     debug: bool = True
+    # Öffentliche Basis-URL (z. B. ``https://archiv.example.org``) -- wird in
+    # die CORS-Whitelist aufgenommen. Leer = nur localhost-Entwicklung.
+    public_origin: str = ""
+    # True: ausschließlich HTTPS akzeptieren. Das Session-Cookie bekommt dann
+    # ``secure``, und Klartext-Anfragen werden auf https weitergeleitet.
+    # Voraussetzung: ein Reverse Proxy davor, der ``X-Forwarded-Proto: https``
+    # setzt. Ohne TLS dahinter ist die Instanz damit unerreichbar -- Absicht.
+    https_only: bool = False
+    # ``/docs``, ``/redoc``, ``/openapi.json``: None = folgt ``debug``
+    # (Entwicklung an, Produktivbetrieb aus), True/False erzwingt den Wert.
+    api_docs: bool | None = None
 
     # Quality Metrics - Dichte-Schwellenwerte (Zeichen/1000px)
     density_green_min: float = 3.5  # Ab diesem Wert: grün (optimal)

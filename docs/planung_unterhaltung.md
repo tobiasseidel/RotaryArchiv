@@ -122,7 +122,8 @@ Der Nutzer hat eine Sammlung an Unterlagen eines Rotary Clubs:
     `main.py`); feingranulare Rollen-Checks (`require_permission(...)`)
     stehen pro Schreib-Endpunkt in den `api/*`-Dateien.
   - Ausnahmen bewusst öffentlich: `/auth/login`, `/auth/logout`,
-    `/health`, Swagger und **`/api/v1/*`** (Besucher-Seite ohne Login).
+    `/health`, **`/api/v1/*`** (Datenquelle der Frontseite) und – nur
+    solange `DEBUG=True` – Swagger (`/docs`, siehe Härtung unten).
   - Benutzer werden vom Admin angelegt (`/admin/users`), kein
     Self-Service. `is_active=false` sperrt Login und bestehende Session
     sofort.
@@ -130,6 +131,42 @@ Der Nutzer hat eine Sammlung an Unterlagen eines Rotary Clubs:
     ohne Session – neue Endpunkte können nicht offen bleiben.
 - **Nächste Phasen**: Nutzer-Symptome (Suchen, Notizen), dann
   Zusammenarbeit (geteilte Notizen, Zuweisungen).
+- **Härtung für den Internet-Betrieb** (Code-Absicherung, umgesetzt):
+  - **`AUTH_SECRET_KEY` ist Pflicht**: Ohne eigenen, mindestens
+    16-zeiligen Zufallswert lehnt das Login im Produktivbetrieb
+    (`DEBUG=False`) mit **503** ab – der im Repo dokumentierte
+    Standardwert würde sonst jederzeit ein Admin-Token ermöglichen.
+    Wert in der **Portainer-Stack-Umgebung** setzen (nicht in
+    `.env.docker`, die liegt im Git), danach Container neu starten.
+    Lokal in der Entwicklung (`DEBUG=True`) läuft es ohne Wert weiter,
+    mit Warnung im Log.
+  - **Token-Ablauf**: Der Zeitstempel im Session-Token wird jetzt
+    ausgewertet (max. 7 Tage, wie das Cookie) – ein kopierter Token ist
+    danach tot. **Logout widerruft serverseitig** (in-memory; nach einem
+    Neustart der Instanz gelten alte Tokens bis zu ihrem Ablauf wieder).
+  - **Rate-Limit auf `/auth/login`**: 5 Fehlversuche je Benutzername
+    und je Client-IP in 15 Minuten, dann `429` mit `Retry-After`.
+  - **`HTTPS_ONLY=True`** (env): Session-Cookie mit `secure`,
+    Klartext-Anfragen werden `308` auf https weitergeleitet.
+    Voraussetzung: der Reverse Proxy setzt `X-Forwarded-Proto: https`
+    (unser nginx reicht es durch, `nginx-frontend.conf`). `/health`
+    bleibt für den Container-Healthcheck per HTTP erreichbar.
+    **Erst einschalten, wenn TLS läuft** – sonst ist die Instanz
+    unerreichbar (Absicht).
+  - **`/docs`, `/redoc`, `/openapi.json`** folgen `DEBUG`: im
+    Produktivbetrieb automatisch aus (404), explizit steuerbar über
+    `API_DOCS=true/false`.
+  - **CORS**: `*` raus; nur noch localhost-Entwicklungsserver und
+    `PUBLIC_ORIGIN`. Produktiv läuft das Frontend same-origin über den
+    nginx-Proxy, dort braucht es kein CORS.
+  - **`DEBUG`-Default auf `False`** in compose und `.env.docker` –
+    `True` nur noch zum temporären Troubleshooting.
+  - **Was weiterhin außerhalb des Codes liegt**: TLS am Reverse Proxy,
+    ein starkes Admin-Passwort (Default `admin/admin` existiert nur,
+    falls die Instanz so angelegt wurde), und der Port 8085 sollte im
+    Internet nicht direkt erreichbar sein (nginx 8080 genügt).
+  - Tests: `tests/test_api/test_auth_haertung.py` (Secret-Pflicht,
+    Ablauf/Widerruf, Rate-Limit, secure-Cookie, HTTPS-Weiterleitung).
 
 ### Konfiguration
 

@@ -8,7 +8,7 @@ import time
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -34,10 +34,19 @@ logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
 logging.getLogger("sqlalchemy.pool").setLevel(logging.WARNING)
 logging.getLogger("sqlalchemy.dialects").setLevel(logging.WARNING)
 
+# API-Dokumentation: in der Entwicklung an, im Produktivbetrieb aus
+# (DEBUG=False), solange nicht API_DOCS explizit gesetzt ist. /docs legt
+# die komplette Endpunkt-Liste offen -- fuer eine oeffentliche Instanz
+# nicht gewuenscht.
+_docs_on = settings.api_docs if settings.api_docs is not None else settings.debug
+
 app = FastAPI(
     title="RotaryArchiv API",
     description="Digitales Archiv-System für Rotary Club Dokumente",
     version="0.1.0",
+    docs_url="/docs" if _docs_on else None,
+    redoc_url="/redoc" if _docs_on else None,
+    openapi_url="/openapi.json" if _docs_on else None,
 )
 
 # Ergebnis des Migrationslaufs beim Start.
@@ -150,6 +159,42 @@ async def run_pending_migrations():
 
 
 @app.on_event("startup")
+async def haertungs_check():
+    """Start-Checks fuer den oeffentlichen Betrieb -- sichtbar im Log.
+
+    Die Instanz hat keine Konsole: was beim Exponieren Pflicht ist, muss
+    beim Start laut melden, ob es erfuellt ist.
+    """
+    from src.rotary_archiv.api.auth import _secret_is_strong
+
+    if not _secret_is_strong():
+        if settings.debug:
+            logger.warning(
+                "AUTH_SECRET_KEY fehlt oder ist noch der Standardwert -- "
+                "im Entwicklungsmodus toleriert. VOR dem Internet-Exponieren "
+                "PFLICHT: starken Zufallswert (mind. 16 Zeichen) setzen."
+            )
+        else:
+            logger.error(
+                "AUTH_SECRET_KEY fehlt oder ist der Standardwert! Die "
+                "Anmeldung antwortet mit 503, bis ein eigener Schluessel "
+                "(mind. 16 Zeichen, z. B. 'openssl rand -hex 32') in der "
+                "Portainer-Umgebung gesetzt und der Container neu gestartet ist."
+            )
+    if settings.https_only:
+        logger.info(
+            "HTTPS_ONLY aktiv: Session-Cookie mit 'secure', Klartext-Anfragen "
+            "werden auf https weitergeleitet (der Proxy muss "
+            "X-Forwarded-Proto: https setzen)."
+        )
+    if settings.debug:
+        logger.warning(
+            "DEBUG=True: ausfuehrliche Logs und /docs sind aktiv. Fuer den "
+            "oeffentlichen Betrieb DEBUG=False setzen."
+        )
+
+
+@app.on_event("startup")
 async def start_datenlauf():
     """Backfill und Wort-Geometrie nachziehen, wenn noch offen ist.
 
@@ -189,19 +234,61 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(RequestLoggingMiddleware)
 
+
 # CORS Middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
+def _cors_origins() -> list[str]:
+    """Whitelist: nur Entwicklungsserver und die oeffentliche Basis-URL.
+
+    Der vorherige ``*`` war fuer den oeffentlichen Betrieb falsch (und
+    wirkungslos, weil Browser ``credentials`` zusammen mit ``*`` ablehnen).
+    Produktiv laeuft das Frontend same-origin ueber den nginx-Proxy --
+    dort braucht es CORS ueberhaupt nicht; ``PUBLIC_ORIGIN`` deckt den
+    Fall ab, dass die API separat erreichbar sein soll.
+    """
+    origins = [
         "http://localhost:5173",
+        "http://127.0.0.1:5173",
         "http://localhost:8080",
         "http://localhost:8085",
-        "*",
-    ],
+    ]
+    if settings.public_origin:
+        origins.append(settings.public_origin.rstrip("/"))
+    return origins
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# HTTPS erzwingen (HTTPS_ONLY): hinter einem Reverse Proxy mit TLS laeuft
+# die Verbindung zum Container weiterhin im Klartext -- ohne diesen Check
+# wuerden Login und Session-Cookie auch unter https im Klartext mitlaufen.
+class HttpsEnforcementMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if not settings.https_only:
+            return await call_next(request)
+        if request.url.path == "/health":
+            # Der Container-Healthcheck laeuft per HTTP auf localhost --
+            # ihn zu blockieren wuerde die Instanz als "down" melden.
+            return await call_next(request)
+        forwarded_proto = (
+            request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        )
+        if request.url.scheme == "https" or forwarded_proto == "https":
+            return await call_next(request)
+        host = request.headers.get("host") or request.url.netloc
+        target = f"https://{host}{request.url.path}"
+        if request.url.query:
+            target += f"?{request.url.query}"
+        return RedirectResponse(target, status_code=308)
+
+
+app.add_middleware(HttpsEnforcementMiddleware)
 
 # Static Files für Frontend
 static_dir = Path(__file__).parent.parent.parent / "static"
