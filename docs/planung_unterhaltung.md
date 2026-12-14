@@ -165,6 +165,19 @@ Der Nutzer hat eine Sammlung an Unterlagen eines Rotary Clubs:
     ein starkes Admin-Passwort (Default `admin/admin` existiert nur,
     falls die Instanz so angelegt wurde), und der Port 8085 sollte im
     Internet nicht direkt erreichbar sein (nginx 8080 genügt).
+  - **Netzwerk-Entscheidung (Exponierung, bewusst so entschieden)**:
+    Nach außen kommt **nur `FRONTEND_PORT`** – der nginx darin bündelt
+    Vue-Statik, `/scans/` und den Proxy für `/api` + `/auth` auf das
+    interne `backend:8000` (Docker-Netz, der Host-Port wird dafür nicht
+    gebraucht; alle Frontend-Requests sind relative Pfade). Der
+    Backend-Port `8085` bleibt **LAN-only** (Legacy-UI unter
+    `http://NAS:8085`, weiterhin genutzt) und wird nie weitergeleitet.
+    Der äußere Reverse Proxy hat genau ein Ziel (`NAS:FRONTEND_PORT`)
+    und muss seinerseits `X-Forwarded-Proto: https` **und**
+    `client_max_body_size 512m` setzen (nginx-Default 1 MB würde den
+    PDF-Upload mit 413 abschneiden; dasselbe gilt intern in
+    `nginx-frontend.conf`, zusammen mit `proxy_read_timeout 7200s` für
+    den synchronen OCR-Endpunkt).
   - Tests: `tests/test_api/test_auth_haertung.py` (Secret-Pflicht,
     Ablauf/Widerruf, Rate-Limit, secure-Cookie, HTTPS-Weiterleitung).
 
