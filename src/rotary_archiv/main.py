@@ -27,6 +27,7 @@ from src.rotary_archiv.api import (
 )
 from src.rotary_archiv.api import settings as settings_api
 from src.rotary_archiv.config import Settings, settings
+from src.rotary_archiv.core.database import get_db
 
 logger = logging.getLogger(__name__)
 
@@ -290,15 +291,54 @@ class HttpsEnforcementMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(HttpsEnforcementMiddleware)
 
-# Static Files für Frontend
+# Static Files fuer das Frontend
 static_dir = Path(__file__).parent.parent.parent / "static"
 if static_dir.exists():
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
-# Scan-Bilder (extrahierte Seiten-PNGs)
+
+class AnmeldungStaticFiles(StaticFiles):
+    """Static-Files-Mount, der ohne gueltiges Session-Cookie 401 liefert.
+
+    Fuer ``/scans``: die Seiten-PNGs sind Archivinhalt, ihre Adressen
+    sind aufgebaut wie ``/scans/3/1.png`` -- also sequenziell und ohne
+    Anmeldung ratbar. Ohne diese Pruefung lag der komplette Bildbestand
+    offen im Netz (live geprueft unter rotarydresdenarchiv.seidel.click).
+    Die Pruefung steckt hier im Backend, damit sie auch fuer den
+    LAN-Zugriff auf Port 8085 gilt; ``nginx-frontend.conf`` reicht
+    ``/scans/`` an dieselbe Stelle weiter.
+    """
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not _session_gueltig(Request(scope)):
+            await JSONResponse(
+                {"detail": "Nicht angemeldet"},
+                status_code=401,
+            )(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
+def _session_gueltig(request: Request) -> bool:
+    """Session-Check fuer die statischen Mounts.
+
+    Laeuft ueber dieselbe ``get_db``-Dependency wie die Routen, damit
+    Test-Overrides (In-Memory-Datenbank) auch hier greifen.
+    """
+    db_factory = app.dependency_overrides.get(get_db, get_db)
+    db_generator = db_factory()
+    db = next(db_generator)
+    try:
+        return auth.session_ist_gueltig(request, db)
+    finally:
+        db_generator.close()
+
+
+# Scan-Bilder (extrahierte Seiten-PNGs) -- nur mit Anmeldung, siehe
+# AnmeldungStaticFiles oben.
 scans_dir = Path(Settings().scans_path)
 if scans_dir.exists():
-    app.mount("/scans", StaticFiles(directory=str(scans_dir)), name="scans")
+    app.mount("/scans", AnmeldungStaticFiles(directory=str(scans_dir)), name="scans")
 
 
 # Routen
@@ -306,8 +346,13 @@ if scans_dir.exists():
 # Schutzmodell (Multi-User):
 # * ``/auth/*`` braucht keinen Router-Schutz: /login muss offen sein, die
 #   uebrigen Endpunkte tragen ihre eigene Dependency (require_admin usw.).
-# * ``/api/v1/*`` bleibt oeffentlich -- die Besucher-Seite (Home, Person,
-#   Dokument, Geschichte, Suche) laeuft ohne Anmeldung darueber.
+# * ``/api/v1/*`` verlangt seit dem Live-Check eine Anmeldung wie alle
+#   anderen Daten-Router auch: die Besucher-Seite (Home, Person,
+#   Dokument, Geschichte, Suche) ist abgeschaltet, und ohne Schutz
+#   lieferte die API Dokumenttitel und -texte ohne Login (live
+#   geprueft). Kommt die Besucher-Seite zurueck, braucht dieser Router
+#   eine eigene, bewusst oeffentliche Fassung -- nicht den Wegfall der
+#   Anmeldung fuer alle.
 # * ALLE uebrigen Router verlangen eine Anmeldung. Das ist die
 #   Auffangebene: bisher waren review, erschliessung, ocr, quality,
 #   settings und Teile von pages ohne jede Auth-Dependency -- also ohne
@@ -339,8 +384,10 @@ app.include_router(stories.router, tags=["stories"], dependencies=[_anmeldung])
 app.include_router(notes.router, tags=["notes"], dependencies=[_anmeldung])
 app.include_router(settings_api.router, tags=["settings"], dependencies=[_anmeldung])
 
-# Public API v1 (unabhängig vom Admin-Backend)
-app.include_router(v1.router, tags=["public-api"])
+# Public API v1: seit der Abschaltung der Besucher-Seite nur noch mit
+# Anmeldung -- ohne Schutz gaebe sie Dokumenttitel und -texte ohne Login
+# preis (live geprueft: /api/v1/search lieferte echte Archivinhalte).
+app.include_router(v1.router, tags=["public-api"], dependencies=[_anmeldung])
 
 
 @app.get("/")

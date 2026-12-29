@@ -5,6 +5,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 import pytest
 
+from src.rotary_archiv.api.auth import get_current_user
 from src.rotary_archiv.main import app
 from src.rotary_archiv.services.page_regions_service import (
     PageRegionsNotFoundError,
@@ -13,6 +14,19 @@ from src.rotary_archiv.services.page_regions_service import (
 client = TestClient(app)
 
 _URL = "/api/v1/documents/1/pages/2/regions"
+
+
+@pytest.fixture(autouse=True)
+def _auth():
+    """Der v1-Router verlangt seit der Abschaltung der Besucher-Seite eine
+    Anmeldung (Router-Dependency in main.py) -- die Tests pruefen den
+    Endpoint-Inhalt, deshalb wird nur die Anmeldung uebersprungen."""
+    app.dependency_overrides[get_current_user] = lambda: None
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
 
 _SAMPLE = {
     "page_id": 11,

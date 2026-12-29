@@ -85,8 +85,9 @@ services:
     container_name: rotary_frontend
     ports:
       - "${FRONTEND_PORT:-8080}:80"
-    volumes:
-      - ${DATA_DIR:-/Volume1/RotaryArchiv}/scans:/var/www/rotary-scans:ro
+    # Kein scans-Mount: nginx liefert die Bilder nicht selbst aus, sondern
+    # reicht /scans/ an das Backend weiter (Anmeldungspflicht dort).
+    # Ein Mount waere nur wieder ein Weg, die PNGs ohne Login zu lesen.
     depends_on:
       - backend
     networks:

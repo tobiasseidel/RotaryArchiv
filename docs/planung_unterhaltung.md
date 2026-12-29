@@ -122,8 +122,10 @@ Der Nutzer hat eine Sammlung an Unterlagen eines Rotary Clubs:
     `main.py`); feingranulare Rollen-Checks (`require_permission(...)`)
     stehen pro Schreib-Endpunkt in den `api/*`-Dateien.
   - Ausnahmen bewusst öffentlich: `/auth/login`, `/auth/logout`,
-    `/health`, **`/api/v1/*`** (Datenquelle der Frontseite) und – nur
-    solange `DEBUG=True` – Swagger (`/docs`, siehe Härtung unten).
+    `/health` und – nur solange `DEBUG=True` – Swagger (`/docs`, siehe
+    Härtung unten). **`/api/v1/*` und `/scans/*` gehören nicht mehr
+    dazu** (siehe Härtung: der Live-Check zeigte, dass beide ohne Login
+    Archivinhalt lieferten).
   - Benutzer werden vom Admin angelegt (`/admin/users`), kein
     Self-Service. `is_active=false` sperrt Login und bestehende Session
     sofort.
@@ -161,17 +163,46 @@ Der Nutzer hat eine Sammlung an Unterlagen eines Rotary Clubs:
     nginx-Proxy, dort braucht es kein CORS.
   - **`DEBUG`-Default auf `False`** in compose und `.env.docker` –
     `True` nur noch zum temporären Troubleshooting.
+  - **Live-Check der öffentlichen Instanz** (`rotarydresdenarchiv.
+    seidel.click`, nur lesend abgefragt): erfüllt waren die
+    HTTPS-Weiterleitung (301), geschlossene Ports 8080/8085 (nur 443
+    nach außen), `AUTH_SECRET_KEY` gesetzt (Probe-Login mit erfundenen
+    Daten → 401 statt 503), `/docs`, `/redoc`, `/openapi.json` und
+    `/health` nicht öffentlich, CORS ohne `*`, Login-Rate-Limit aktiv.
+    **Zwei Lücken** zeigten sich und sind danach geschlossen:
+    - **`/api/v1/*` war ohne Anmeldung erreichbar** – `GET
+      `/api/v1/search?q=…` lieferte echte Dokumenttitel und -texte
+      (200 ohne Cookie). Der v1-Router verlangt jetzt wie alle anderen
+      Router die Anmeldung (`main.py`); die abgeschaltete Besucher-Seite
+      braucht die öffentliche API ohnehin nicht mehr.
+    - **`/scans/` war ohne Anmeldung konfiguriert** – nginx lieferte die
+      Seiten-PNGs per Alias direkt aus dem Volume, die Adressen sind
+      sequenziell (`/scans/3/1.png`) und damit ratbar. `nginx-
+      frontend.conf` reicht `/scans/` jetzt ans Backend weiter, und der
+      Mount (`AnmeldungStaticFiles`) prüft das Session-Cookie – dieselbe
+      Anmeldungspflicht gilt damit auch für den LAN-Zugriff auf 8085.
+      Der Frontend-Container bekommt das Scan-Volume nicht mehr
+      (`docker-compose.yml`), `Cache-Control` ist jetzt `private`.
+    - **Weiterhin am äußeren Proxy** (nicht im Code): HSTS-Header
+      (`Strict-Transport-Security`) und die dortigen Server-Tokens.
+      Unser nginx meldet mit `server_tokens off` keine Version mehr.
+      Cookie-Flags und `HTTPS_ONLY` waren von außen nicht prüfbar
+      (brauchen ein echtes Login); im Startup-Log sieht man, ob
+      `DEBUG=False` und der Secret gesetzt sind.
   - **Was weiterhin außerhalb des Codes liegt**: TLS am Reverse Proxy,
     ein starkes Admin-Passwort (Default `admin/admin` existiert nur,
     falls die Instanz so angelegt wurde), und der Port 8085 sollte im
     Internet nicht direkt erreichbar sein (nginx 8080 genügt).
   - **Netzwerk-Entscheidung (Exponierung, bewusst so entschieden)**:
     Nach außen kommt **nur `FRONTEND_PORT`** – der nginx darin bündelt
-    Vue-Statik, `/scans/` und den Proxy für `/api` + `/auth` auf das
-    interne `backend:8000` (Docker-Netz, der Host-Port wird dafür nicht
-    gebraucht; alle Frontend-Requests sind relative Pfade). Der
-    Backend-Port `8085` bleibt **LAN-only** (Legacy-UI unter
-    `http://NAS:8085`, weiterhin genutzt) und wird nie weitergeleitet.
+    Vue-Statik und den Proxy für `/api`, `/auth` **und `/scans/`** auf
+    das interne `backend:8000` (Docker-Netz, der Host-Port wird dafür
+    nicht gebraucht; alle Frontend-Requests sind relative Pfade).
+    `/scans/` läuft bewusst über das Backend, nicht über einen
+    nginx-Alias auf das Volume – sonst wäre die Anmeldungspflicht
+    wieder aushebelbar. Der Backend-Port `8085` bleibt **LAN-only**
+    (Legacy-UI unter `http://NAS:8085`, weiterhin genutzt) und wird nie
+    weitergeleitet.
     **Anbindung an den Reverse Proxy** (Deploy from Git in Portainer):
     Stack-Variable `EXTERNAL_NETWORK=<Name des Proxy-Netzwerks>` setzen –
     `docker-compose.yml` hängt `rotary_frontend` dann zusätzlich in
@@ -189,7 +220,10 @@ Der Nutzer hat eine Sammlung an Unterlagen eines Rotary Clubs:
     `nginx-frontend.conf`, zusammen mit `proxy_read_timeout 7200s` für
     den synchronen OCR-Endpunkt).
   - Tests: `tests/test_api/test_auth_haertung.py` (Secret-Pflicht,
-    Ablauf/Widerruf, Rate-Limit, secure-Cookie, HTTPS-Weiterleitung).
+    Ablauf/Widerruf, Rate-Limit, secure-Cookie, HTTPS-Weiterleitung),
+    `tests/test_api/test_auth_schutz.py` (Abdeckungstest: jede Route
+    ohne Session), `tests/test_api/test_scans_schutz.py` (Bilder nur mit
+    Anmeldung).
 
 ### Konfiguration
 

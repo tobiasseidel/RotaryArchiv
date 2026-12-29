@@ -7,8 +7,10 @@ import { useAuthStore } from '@/stores/auth'
 // auf /login (die erste Seite ist der Login-Screen), nach dem Login
 // kommt erstmal das Admin-Panel. Die Frontseite selbst ist fuer ALLE
 // Rollen erreichbar, sobald man angemeldet ist (das Logo im AdminLayout
-// fuehrt hin). Das Backend /api/v1/* bleibt vorerst oeffentlich --
-// gesperrt ist hier nur die Darbietung.
+// fuehrt hin). Das Backend /api/v1/* war zuletzt noch oeffentlich -- das
+// ist es nicht mehr: ohne Anmeldung liefert die API 401 (Besucher-Seite
+// ist abgeschaltet, sonst stunde der Dokumentwortlaut ohne Login im
+// Netz). Gesperrt ist hier wie dort die Darbietung.
 const routes = [
   {
     path: '/',

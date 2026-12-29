@@ -12,9 +12,11 @@ Richtung:
   Router-Dependency, das Schema ist die Quelle der Wahrheit fuer den
   Test.
 * ``test_oeffentliche_seite_...`` verhindert das Uebermaessige: beim
-  Abschliessen darf die Besucher-Seite (Home, Dokument, Suche ueber
-  ``/api/v1``), der Login oder der Healthcheck mit erwischt werden --
-  der Docker-Healthcheck fragt ``/health`` ohne Cookie ab.
+  Abschliessen duerfen Login und der Healthcheck mit erwischt werden --
+  der Docker-Healthcheck fragt ``/health`` ohne Cookie ab. Frueher war
+  auch ``/api/v1`` in dieser Liste; die Besucher-Seite ist abgeschaltet,
+  und die API lieferte ohne Anmeldung Dokumenttitel und -texte (live
+  geprueft) -- sie steht jetzt wieder auf der geschlossenen Seite.
 """
 
 from fastapi.testclient import TestClient
@@ -43,7 +45,7 @@ OEFFENTLICH_EXAKT = {
     "/redoc",
     "/openapi.json",
 }
-OEFFENTLICH_PRAEFIX = ("/api/v1/", "/static/", "/scans/", "/docs")
+OEFFENTLICH_PRAEFIX = ("/static/", "/docs")
 
 METHODEN = ("GET", "POST", "PUT", "PATCH", "DELETE")
 
@@ -113,5 +115,8 @@ def test_oeffentliche_seite_bleibt_ohne_anmeldung_erreichbar():
     # Login muss erreichbar bleiben; leerer Body wird von der Validierung
     # abgefangen (422), nicht von einer Anmeldungspflicht (401).
     assert client.post("/auth/login", json={}).status_code != 401
-    # Die Public API speist Home, Person, Dokument, Geschichte und Suche.
-    assert client.get("/api/v1/search?q=test").status_code != 401
+    # Die Public API war die Datenquelle der (abgeschalteten) Besucher-
+    # Seite und lieferte ohne Anmeldung echte Archivinhalte -- jetzt
+    # 401. Zugleich haelt der Test fest, dass der Endpunkt noch da ist
+    # (404 waere ein anderer Fehler).
+    assert client.get("/api/v1/search?q=test").status_code == 401

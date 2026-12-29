@@ -242,6 +242,24 @@ def get_current_user(
     return user
 
 
+def session_ist_gueltig(request: Request, db: Session) -> bool:
+    """Nur das Session-Cookie pruefen -- ohne Exception.
+
+    ``get_current_user`` antwortet mit 401, das ist fuer einen
+    StaticFiles-Mount (``/scans``) unbrauchbar: dort entscheidet die
+    Route selbst, was sie zurueckgibt. Gleiche Pruefung wie oben
+    (Cookie, Ablauf/Widerruf, aktiver User), nur als Rueckgabewert.
+    """
+    rotary_session = request.cookies.get("rotary_session")
+    if not rotary_session:
+        return False
+    user_id = _verify_session_token(rotary_session)
+    if not user_id:
+        return False
+    user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
+    return user is not None
+
+
 def require_admin(user: User = Depends(get_current_user)) -> User:
     """Erfordert Admin-Rechte."""
     if user.role != UserRole.ADMIN:
