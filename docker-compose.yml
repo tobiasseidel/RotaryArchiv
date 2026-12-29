@@ -89,4 +89,21 @@ services:
       - ${DATA_DIR:-/Volume1/RotaryArchiv}/scans:/var/www/rotary-scans:ro
     depends_on:
       - backend
+    networks:
+      # default: Projekt-Netz, hier erreicht frontend den backend-Container.
+      # EXTERNAL_NETWORK: externes Netzwerk des Reverse Proxy -- der Container
+      # haengt dann in BEIDEN, der Proxy findet ihn als "rotary_frontend".
+      - default
+      - ${EXTERNAL_NETWORK:?Bitte in Portainer die Stack-Variable EXTERNAL_NETWORK setzen - Name des Proxy-Netzwerks}
     restart: unless-stopped
+
+# Netzwerke: "default" ist das Projekt-Netz (frontend <-> backend).
+# ${EXTERNAL_NETWORK} (in Portainer als Stack-Variable gesetzt) wird als
+# externes Netzwerk uebernommen -- es muss vorher existieren, also zuerst
+# den Proxy-Stack deployen. Compose kann Netzwerk-Eintrage nicht bedingt
+# schalten: ohne die Variable bricht der Start mit der Meldung oben ab,
+# statt fehlerhaft zu laufen.
+networks:
+  default:
+  ${EXTERNAL_NETWORK:?Bitte in Portainer die Stack-Variable EXTERNAL_NETWORK setzen - Name des Proxy-Netzwerks}:
+    external: true

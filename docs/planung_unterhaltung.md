@@ -172,6 +172,16 @@ Der Nutzer hat eine Sammlung an Unterlagen eines Rotary Clubs:
     gebraucht; alle Frontend-Requests sind relative Pfade). Der
     Backend-Port `8085` bleibt **LAN-only** (Legacy-UI unter
     `http://NAS:8085`, weiterhin genutzt) und wird nie weitergeleitet.
+    **Anbindung an den Reverse Proxy** (Deploy from Git in Portainer):
+    Stack-Variable `EXTERNAL_NETWORK=<Name des Proxy-Netzwerks>` setzen –
+    `docker-compose.yml` hängt `rotary_frontend` dann zusätzlich in
+    diesem externen Netzwerk (neben dem Projekt-Netz für `backend`),
+    der Proxy erreicht den Container unter `http://rotary_frontend:80`.
+    Das Netz muss vorher existieren (Proxy-Stack zuerst), sonst bricht
+    das Deployment mit „declared as external, but could not be found" ab.
+    Die Variable ist Pflicht: Compose kann Netzwerk-Einträge nicht
+    bedingt schalten, deshalb gibt es ohne sie eine klare Fehlermeldung
+    beim Start statt eines still defekten Zustands.
     Der äußere Reverse Proxy hat genau ein Ziel (`NAS:FRONTEND_PORT`)
     und muss seinerseits `X-Forwarded-Proto: https` **und**
     `client_max_body_size 512m` setzen (nginx-Default 1 MB würde den
