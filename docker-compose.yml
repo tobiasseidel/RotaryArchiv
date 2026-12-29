@@ -91,19 +91,24 @@ services:
       - backend
     networks:
       # default: Projekt-Netz, hier erreicht frontend den backend-Container.
-      # EXTERNAL_NETWORK: externes Netzwerk des Reverse Proxy -- der Container
-      # haengt dann in BEIDEN, der Proxy findet ihn als "rotary_frontend".
+      # proxy: interner Verweis auf das externe Netzwerk des Reverse Proxy
+      # (unten unter networks deklariert). Der echte Netzwerkname steht
+      # dort als Wert in "name:" -- nur Werte werden zuverlaessig
+      # interpoliert, nicht Mapping-Keys (sonst: "refers to undefined
+      # network").
       - default
-      - ${EXTERNAL_NETWORK:?Bitte in Portainer die Stack-Variable EXTERNAL_NETWORK setzen - Name des Proxy-Netzwerks}
+      - proxy
     restart: unless-stopped
 
 # Netzwerke: "default" ist das Projekt-Netz (frontend <-> backend).
-# ${EXTERNAL_NETWORK} (in Portainer als Stack-Variable gesetzt) wird als
-# externes Netzwerk uebernommen -- es muss vorher existieren, also zuerst
-# den Proxy-Stack deployen. Compose kann Netzwerk-Eintrage nicht bedingt
-# schalten: ohne die Variable bricht der Start mit der Meldung oben ab,
-# statt fehlerhaft zu laufen.
+# "proxy" ist der feste interne Name; die Portainer-Stack-Variable
+# EXTERNAL_NETWORK liefert den echten Netzwerknamen ueber "name:".
+# Das Netz muss vorher existieren (zuerst den Proxy-Stack deployen),
+# sonst bricht der Start mit "declared as external, but could not be
+# found" ab. Ohne die Variable gibt es statt eines still defekten
+# Zustands eine klare Fehlermeldung.
 networks:
   default:
-  ${EXTERNAL_NETWORK:?Bitte in Portainer die Stack-Variable EXTERNAL_NETWORK setzen - Name des Proxy-Netzwerks}:
+  proxy:
+    name: ${EXTERNAL_NETWORK:?Bitte in Portainer die Stack-Variable EXTERNAL_NETWORK setzen - Name des Proxy-Netzwerks}
     external: true
