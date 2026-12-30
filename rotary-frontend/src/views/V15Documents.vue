@@ -74,6 +74,12 @@ function getStatusClass(status) {
 // ALLE Dokumente gleichzeitig Seitenlisten und hunderte Preview-Bilder
 // angefordert -- das hat den Backend-Threadpool blockiert.
 const MAX_PARALLEL_PAGE_LOADS = 3
+// Pro Zeile zunaechst nur wenige Thumbnails rendern: die Zeilen sind
+// horizontale Scroll-Container, in denen Chrome trotz loading="lazy"
+// sofort alle sichtbaren Bilder einer Zeile anfordert. Bei 13 sichtbaren
+// Zeilen waren das sonst >200 Preview-Requests auf einmal.
+const FILMSTRIP_PREVIEW_COUNT = 6
+const expandedDocs = ref({})
 const pendingControllers = new Set()
 const loadQueue = []
 const queuedIds = new Set()
@@ -142,8 +148,21 @@ function ensureRowObserver() {
         if (docId) enqueueDocPages(docId)
       }
     },
-    { rootMargin: '200px 0px' }
+    { rootMargin: '0px' }
   )
+}
+
+function pagesForDoc(docId) {
+  const all = docPages.value[docId] || []
+  return expandedDocs.value[docId] ? all : all.slice(0, FILMSTRIP_PREVIEW_COUNT)
+}
+
+function remainingPages(docId) {
+  return Math.max(0, (docPages.value[docId]?.length || 0) - FILMSTRIP_PREVIEW_COUNT)
+}
+
+function showAllPages(docId) {
+  expandedDocs.value = { ...expandedDocs.value, [docId]: true }
 }
 
 function setRowRef(docId, el) {
@@ -273,7 +292,7 @@ function formatDate(dateStr) {
             </div>
             <div v-else class="filmstrip-scroll">
               <RouterLink
-                v-for="page in docPages[doc.id]"
+                v-for="page in pagesForDoc(doc.id)"
                 :key="page.id"
                 :to="pageViewerLocation(page, doc)"
                 class="filmstrip-thumb"
@@ -288,6 +307,12 @@ function formatDate(dateStr) {
                 />
                 <span class="thumb-label">{{ page.page_number }}</span>
               </RouterLink>
+              <button
+                v-if="!expandedDocs[doc.id] && remainingPages(doc.id) > 0"
+                type="button"
+                class="filmstrip-more"
+                @click="showAllPages(doc.id)"
+              >+{{ remainingPages(doc.id) }} weitere</button>
             </div>
           </div>
         </div>
@@ -551,6 +576,24 @@ function formatDate(dateStr) {
   font-family: var(--font-sans);
   font-size: 0.625rem;
   color: var(--color-stub);
+}
+
+.filmstrip-more {
+  flex-shrink: 0;
+  align-self: center;
+  padding: var(--space-xs) var(--space-s);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.filmstrip-more:hover {
+  border-color: var(--color-epoch-primary);
+  color: var(--color-text-primary);
 }
 
 /* ─── Table ──────────────────────────────────────────────────────── */
