@@ -3,9 +3,10 @@ Auth API - Login, Logout, Benutzerverwaltung
 """
 
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import ipaddress
 import os
 import time
 
@@ -23,7 +24,7 @@ from src.rotary_archiv.api.schemas import (
 )
 from src.rotary_archiv.config import settings
 from src.rotary_archiv.core.database import get_db
-from src.rotary_archiv.core.models import User, UserRole
+from src.rotary_archiv.core.models import RevokedToken, User, UserRole
 from src.rotary_archiv.core.permissions import Permissions, has_permission
 from src.rotary_archiv.services.auth_service import (
     InactiveUserError,
@@ -45,13 +46,14 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 # ─── Session Management ──────────────────────────────────────────────────────
 
 SESSION_COOKIE = "rotary_session"
-SESSION_EXPIRE_HOURS = 24 * 7  # 7 Tage
+SESSION_EXPIRE_HOURS = 24  # 1 Tag; vorher 7 Tage
 
 # Der im Git repository dokumentierte Standardschluessel wuerde jede
 # Anmeldung im Internet wertlos machen: mit ihm kann sich JEDER selbst
 # ein Admin-Token signieren, ohne ein Passwort zu kennen. Deshalb gilt:
-# im Produktivbetrieb (DEBUG=False) wird ein schwacher Schluessel
-# abgelehnt -- im Entwicklungsmodus noch geduldet, aber mit Warnung.
+# ohne eigenen, starken Schluessel gibt es KEINE Anmeldung -- unabhaengig
+# von DEBUG. Der Debug-Bypass aus der ersten Haertungsrunde war ein
+# vollstaendiger Auth-Bypass.
 DEFAULT_SECRET = "rotary-archiv-secret-change-in-production"
 MIN_SECRET_LENGTH = 16
 
@@ -62,18 +64,20 @@ MIN_SECRET_LENGTH = 16
 # ueber wiederholte Versuche.
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_MAX_ATTEMPTS = 5
+# Obergrenze der Eintraege im Rate-Limit-Dict, damit anonyme Requests mit
+# Zufalls-Usernamen nicht den Speicher fuellen koennen.
+LOGIN_MAX_KEYS = 50_000
 
 # Fehlversuche je Schluessel ("user:...", "ip:...") -> Zeitstempel.
 _login_failures: dict[str, list[float]] = {}
-# Abgemeldete Tokens (sha256 des Tokens -> Ablaufzeitpunkt). Nur im
-# Arbeitsspeicher: nach einem Neustart der Instanz sind alte Tokens
-# wieder gueltig, bis ihr Alter von SESSION_EXPIRE_HOURS erreicht ist.
+# Abgemeldete Tokens (sha256 des Tokens -> Ablaufzeitpunkt, Unix-Zeit).
+# Nur ein Lese-Cache; die dauerhafte Sperre steht in `revoked_tokens`.
 _revoked_tokens: dict[str, float] = {}
 
 
 def _secret_key() -> str:
     """Aktueller Session-Schluessel (env ``AUTH_SECRET_KEY``)."""
-    return os.getenv("AUTH_SECRET_KEY", DEFAULT_SECRET)
+    return os.getenv("AUTH_SECRET_KEY", "")
 
 
 def _secret_is_strong() -> bool:
@@ -84,13 +88,12 @@ def _secret_is_strong() -> bool:
 
 
 def _session_secret_usable() -> bool:
-    """Schwacher Schluessel: in der Entwicklung erlaubt, im Produktivbetrieb nicht.
+    """Nur mit eigenem, starkem Schluessel ist eine Session gueltig.
 
-    ``settings.debug`` entscheidet: lokal (DEBUG an) laeuft die Anmeldung
-    auch ohne Konfiguration weiter; sobald DEBUG aus ist, muss ein
-    eigener Schluessel gesetzt sein -- sonst 503 mit Handlungsanweisung.
+    Bewusst KEIN Debug-Bypass: mit dem oeffentlich bekannten
+    Default-Secret konnte sich jeder ein Admin-Token signieren.
     """
-    return _secret_is_strong() or settings.debug
+    return _secret_is_strong()
 
 
 def _create_session_token(user_id: int) -> str:
@@ -103,15 +106,14 @@ def _create_session_token(user_id: int) -> str:
     return token_data
 
 
-def _verify_session_token(token: str) -> int | None:
+def _verify_session_token(token: str, db: Session | None = None) -> int | None:
     """Verifiziere Session-Token und gib user_id zurück.
 
     Prueft Signatur, Alter (max. SESSION_EXPIRE_HOURS) und Widerruf.
+    Ist ``db`` uebergeben, wird zusaetzlich die persistente
+    Widerrufsliste (Tabelle ``revoked_tokens``) befragt.
     """
     if not _session_secret_usable():
-        # Produktivbetrieb ohne gueltigen Schluessel: keine Session kann
-        # hier verlaessen sein, auch keine frueher mit Default-Secret
-        # ausgestellte.
         return None
     try:
         decoded = base64.urlsafe_b64decode(token.encode()).decode()
@@ -129,9 +131,10 @@ def _verify_session_token(token: str) -> int | None:
             return None
         user_id = int(user_id_str)
         # Alter pruefen: ein kopierter Token (Log, Diebstahl, MitM) darf
-        # nicht ewig gueltig bleiben -- vorher wurde der Zeitstempel
-        # signiert, aber nie ausgewertet.
+        # nicht ewig gueltig bleiben.
         issued = datetime.fromisoformat(issued_at)
+        if issued.tzinfo is None:
+            issued = issued.replace(tzinfo=timezone.utc)
         age_seconds = (datetime.now(timezone.utc) - issued).total_seconds()
         if age_seconds > SESSION_EXPIRE_HOURS * 3600:
             return None
@@ -140,39 +143,107 @@ def _verify_session_token(token: str) -> int | None:
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         if token_hash in _revoked_tokens:
             return None
+        if db is not None:
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            revoked = (
+                db.query(RevokedToken)
+                .filter(
+                    RevokedToken.token_hash == token_hash,
+                    RevokedToken.expires_at > now_utc,
+                )
+                .first()
+            )
+            if revoked is not None:
+                return None
         return user_id
     except Exception:
         return None
 
 
-def _revoke_session_token(token: str | None) -> None:
+def _revoke_session_token(token: str | None, db: Session | None = None) -> None:
     """Abgemeldetes Token serverseitig ungueltig machen (Logout)."""
     if not token:
         return
     now = time.time()
-    _revoked_tokens[hashlib.sha256(token.encode()).hexdigest()] = (
-        now + SESSION_EXPIRE_HOURS * 3600
-    )
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    _revoked_tokens[token_hash] = now + SESSION_EXPIRE_HOURS * 3600
     # Abgelaufene Eintraege mitziehen, sonst waechst die Liste unbegrenzt.
     for key in [k for k, expiry in _revoked_tokens.items() if expiry < now]:
         del _revoked_tokens[key]
 
+    if db is not None:
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        expires_at = now_utc + timedelta(hours=SESSION_EXPIRE_HOURS)
+        try:
+            # Abgelaufene Widerrufe aufraeumen und den neuen Eintrag
+            # dauerhaft speichern (ueberlebt Container-Neustarts).
+            db.query(RevokedToken).filter(RevokedToken.expires_at <= now_utc).delete(
+                synchronize_session=False
+            )
+            if db.get(RevokedToken, token_hash) is None:
+                db.add(RevokedToken(token_hash=token_hash, expires_at=expires_at))
+            db.commit()
+        except Exception:
+            db.rollback()
+
+
+def _trusted_proxy_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    nets = []
+    for part in settings.trusted_proxies.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def _is_trusted_proxy(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return any(ip in net for net in _trusted_proxy_networks())
+
 
 def _client_ip(request: Request) -> str:
-    """Client-IP hinter einem Reverse Proxy.
+    """Client-IP hinter vertrauenswuerdigen Reverse-Proxys.
 
-    Best effort: X-Forwarded-For (von unserem nginx gesetzt), dann
-    X-Real-IP, dann die direkte Verbindungsadresse. Ohne verlaessliche
-    Proxy-Kette ist das ein Anhaltspunkt, kein Beweis -- die Sperre pro
-    Benutzername traegt die eigentliche Last.
+    X-Forwarded-For wird NUR ausgewertet, wenn die direkte Verbindung von
+    einem konfigurierten Proxy kommt (``TRUSTED_PROXIES``, Standard:
+    Loopback + Docker-Brueckennetze). Dann wird die Kette von rechts nach
+    links gelesen und der erste nicht-vertrauenswuerdige Eintrag genommen:
+    der rechte Eintrag stammt vom naechsten Proxy, gespoofte linke
+    Eintraege werden ignoriert. Direkte Clients (z. B. LAN auf Port 8085)
+    koennen die IP damit nicht faelschen.
     """
+    peer = request.client.host if request.client else ""
+    if not _is_trusted_proxy(peer):
+        return peer
+
     forwarded = request.headers.get("x-forwarded-for", "")
     if forwarded:
-        return forwarded.split(",")[0].strip()
-    real_ip = request.headers.get("x-real-ip", "")
+        candidates = [c.strip() for c in forwarded.split(",") if c.strip()]
+        for candidate in reversed(candidates):
+            try:
+                ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            if not _is_trusted_proxy(candidate):
+                return candidate
+        if candidates:
+            return candidates[0]
+
+    real_ip = request.headers.get("x-real-ip", "").strip()
     if real_ip:
-        return real_ip.strip()
-    return request.client.host if request.client else ""
+        try:
+            ipaddress.ip_address(real_ip)
+            return real_ip
+        except ValueError:
+            pass
+    return peer
 
 
 def _rate_limit_keys(username: str, request: Request) -> list[str]:
@@ -183,9 +254,24 @@ def _rate_limit_keys(username: str, request: Request) -> list[str]:
     return keys
 
 
+def _prune_login_failures(now: float) -> None:
+    """Abgelaufene Schluessel entfernen und die Groesse deckeln."""
+    expired = [
+        key
+        for key, stamps in _login_failures.items()
+        if not stamps or now - max(stamps) >= LOGIN_WINDOW_SECONDS
+    ]
+    for key in expired:
+        _login_failures.pop(key, None)
+    while len(_login_failures) > LOGIN_MAX_KEYS:
+        # dict bewahrt Einfuegereihenfolge -> aeltesten Schluessel zuerst.
+        _login_failures.pop(next(iter(_login_failures)))
+
+
 def _retry_after_seconds(keys: list[str]) -> int | None:
     """Sekunden bis zur Freigabe, oder None wenn keine Sperre aktiv."""
     now = time.time()
+    _prune_login_failures(now)
     for key in keys:
         attempts = [
             t for t in _login_failures.get(key, []) if now - t < LOGIN_WINDOW_SECONDS
@@ -201,12 +287,14 @@ def _retry_after_seconds(keys: list[str]) -> int | None:
 
 def _record_login_failure(keys: list[str]) -> None:
     now = time.time()
+    _prune_login_failures(now)
     for key in keys:
         attempts = [
             t for t in _login_failures.get(key, []) if now - t < LOGIN_WINDOW_SECONDS
         ]
         attempts.append(now)
         _login_failures[key] = attempts
+    _prune_login_failures(now)
 
 
 def _clear_login_failures(keys: list[str]) -> None:
@@ -227,7 +315,7 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Nicht angemeldet",
         )
-    user_id = _verify_session_token(rotary_session)
+    user_id = _verify_session_token(rotary_session, db)
     if not user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -253,7 +341,7 @@ def session_ist_gueltig(request: Request, db: Session) -> bool:
     rotary_session = request.cookies.get("rotary_session")
     if not rotary_session:
         return False
-    user_id = _verify_session_token(rotary_session)
+    user_id = _verify_session_token(rotary_session, db)
     if not user_id:
         return False
     user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
@@ -376,14 +464,23 @@ def _secure_cookies() -> bool:
 
 
 @router.post("/logout")
-def logout(http_request: Request, response: Response):
+def logout(
+    http_request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     """Benutzer abmelden.
 
     Das Cookie wird geloescht UND das Token serverseitig widerrufen --
-    sonst waere ein kopiertes Token auch nach dem Abmelden weiter gueltig.
+    persistent in der DB, damit es auch einen Neustart ueberlebt.
     """
-    _revoke_session_token(http_request.cookies.get(SESSION_COOKIE))
-    response.delete_cookie(key=SESSION_COOKIE, secure=_secure_cookies())
+    _revoke_session_token(http_request.cookies.get(SESSION_COOKIE), db)
+    response.delete_cookie(
+        key=SESSION_COOKIE,
+        httponly=True,
+        samesite="lax",
+        secure=_secure_cookies(),
+    )
     return {"message": "Erfolgreich abgemeldet"}
 
 

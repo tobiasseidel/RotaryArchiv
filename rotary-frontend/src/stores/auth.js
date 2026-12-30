@@ -3,11 +3,21 @@ import { ref, computed } from 'vue'
 
 const API_BASE = '/auth'
 
+// Alte Versionen legten das Session-Token zusaetzlich in localStorage ab.
+// Das ist unnoetig (die API authentifiziert nur ueber das HttpOnly-Cookie)
+// und vergroessert bei XSS den Schaden. Beim Laden aufraeumen.
+try {
+  localStorage.removeItem('rotary_token')
+  localStorage.removeItem('access_token')
+} catch {
+  /* localStorage nicht verfuegbar */
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const user = ref(null)
-  const token = ref(localStorage.getItem('rotary_token') || null)
+  const initialized = ref(false)
 
-  const isAuthenticated = computed(() => !!token.value)
+  const isAuthenticated = computed(() => !!user.value)
   const isAdmin = computed(() => user.value?.role === 'admin')
   const isEditor = computed(() => ['admin', 'editor'].includes(user.value?.role))
 
@@ -25,9 +35,10 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     const data = await res.json()
-    token.value = data.access_token
+    // Token wird bewusst nicht gespeichert: die Session laeuft
+    // ausschliesslich ueber das HttpOnly-Cookie rotary_session.
     user.value = data.user
-    localStorage.setItem('rotary_token', data.access_token)
+    initialized.value = true
   }
 
   async function logout() {
@@ -35,13 +46,11 @@ export const useAuthStore = defineStore('auth', () => {
       method: 'POST',
       credentials: 'same-origin'
     })
-    token.value = null
     user.value = null
-    localStorage.removeItem('rotary_token')
+    initialized.value = true
   }
 
   async function fetchMe() {
-    if (!token.value) return
     try {
       const res = await fetch(`${API_BASE}/me`, {
         credentials: 'same-origin'
@@ -49,20 +58,19 @@ export const useAuthStore = defineStore('auth', () => {
       if (res.ok) {
         user.value = await res.json()
       } else {
-        token.value = null
         user.value = null
-        localStorage.removeItem('rotary_token')
       }
     } catch {
-      token.value = null
       user.value = null
-      localStorage.removeItem('rotary_token')
+    } finally {
+      initialized.value = true
     }
+    return user.value
   }
 
   return {
     user,
-    token,
+    initialized,
     isAuthenticated,
     isAdmin,
     isEditor,

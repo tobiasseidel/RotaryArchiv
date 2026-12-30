@@ -108,7 +108,7 @@ class ExportJobListItem(BaseModel):
     created_at: str
     completed_at: str | None
     page_count: int
-    output_file_path: str | None
+    has_output: bool = False
     error_message: str | None
 
 
@@ -173,6 +173,7 @@ def list_export_jobs(
     ),
     limit: int = Query(50, le=200),
     db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
 ):
     """Liste der PDF-Export-Jobs (für View „PDF-Exporte“)."""
     query = db.query(OCRJob).filter(OCRJob.job_type == "pdf_export")
@@ -197,7 +198,7 @@ def list_export_jobs(
                 created_at=job.created_at.isoformat() if job.created_at else "",
                 completed_at=job.completed_at.isoformat() if job.completed_at else None,
                 page_count=len(page_ids),
-                output_file_path=output_path,
+                has_output=bool(output_path),
                 error_message=job.error_message,
             )
         )
@@ -285,7 +286,7 @@ def extract_pages(
         if not file_path.exists():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Datei nicht gefunden: {file_path}",
+                detail="Datei nicht gefunden",
             )
 
         # Extrahiere Seiten
@@ -373,6 +374,7 @@ def get_deskew_overview(
         None, description="Optional: nur Seiten dieses Dokuments"
     ),
     db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
 ):
     """
     Übersicht aller Seiten mit Deskew-Winkel (und optional Anteil BBoxen mit Winkelkorrektur).
@@ -503,7 +505,11 @@ def measure_deskew_batch(
 
 
 @router.get("/document/{document_id}")
-def get_document_pages(document_id: int, db: Session = Depends(get_db)):
+def get_document_pages(
+    document_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
+):
     """
     Hole alle Seiten eines Dokuments
     """
@@ -526,7 +532,6 @@ def get_document_pages(document_id: int, db: Session = Depends(get_db)):
             {
                 "id": page.id,
                 "page_number": page.page_number,
-                "file_path": page.file_path,
                 "file_type": page.file_type,
                 "ocr_text": page.ocr_text,
                 "created_at": page.created_at.isoformat(),
@@ -537,7 +542,10 @@ def get_document_pages(document_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/review")
-def get_review_pages(db: Session = Depends(get_db)):
+def get_review_pages(
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
+):
     """
     Hole alle verarbeiteten Seiten mit OCR-Ergebnissen für Review
 
@@ -852,7 +860,7 @@ def search_pages_for_viewer(
 
     # OCR-Metadaten in Bulk (wie in list_all_pages).
     ocr_counts: dict[int, int] = {}
-    last_ocr: dict[int, "datetime"] = {}
+    last_ocr: dict[int, datetime] = {}
     bbox_ids: set[int] = set()
     ocr_texts: dict[int, list[str]] = {}
     if page_ids:
@@ -1025,7 +1033,7 @@ def list_all_pages(
     # OCR-Metadaten nur für den sichtbaren Ausschnitt (3 Queries statt N).
     page_ids = [page.id for page, _ in rows]
     ocr_counts: dict[int, int] = {}
-    last_ocr: dict[int, "datetime"] = {}
+    last_ocr: dict[int, datetime] = {}
     bbox_ids: set[int] = set()
     if page_ids:
         for pid, cnt, last in (
@@ -1121,7 +1129,10 @@ def _write_preview_cache(cache_path: Path, img) -> None:
 
 @router.get("/{page_id}/preview")
 def get_page_preview(
-    page_id: int, thumbnail: bool = False, db: Session = Depends(get_db)
+    page_id: int,
+    thumbnail: bool = False,
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
 ):
     """
     Hole Vorschau-Bild einer Seite (gecacht)
@@ -1183,7 +1194,7 @@ def get_page_preview(
         if not file_path.exists():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Seiten-Datei nicht gefunden: {file_path}",
+                detail="Seiten-Datei nicht gefunden",
             )
 
         # Wenn es ein Bild ist, direkt zurückgeben
@@ -1210,7 +1221,7 @@ def get_page_preview(
         if not pdf_path.exists():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"PDF-Datei nicht gefunden: {pdf_path}",
+                detail="PDF-Datei nicht gefunden",
             )
 
         # Extrahiere Seite direkt aus PDF
@@ -1336,7 +1347,7 @@ def _load_page_as_pil(page: DocumentPage, db: Session, dpi: int = 150) -> "Image
         if not pdf_path.exists():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"PDF nicht gefunden: {pdf_path}",
+                detail="PDF nicht gefunden",
             )
         if not PDF2IMAGE_AVAILABLE:
             raise HTTPException(
@@ -1386,7 +1397,11 @@ def _load_page_as_pil(page: DocumentPage, db: Session, dpi: int = 150) -> "Image
 
 
 @router.get("/{page_id}/skew")
-def get_page_skew(page_id: int, db: Session = Depends(get_db)):
+def get_page_skew(
+    page_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
+):
     """
     Misst den Schrägwinkel (Skew) einer Seite per Hough-Transformation.
 
@@ -1404,7 +1419,11 @@ def get_page_skew(page_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{page_id}/skew/debug")
-def get_page_skew_debug(page_id: int, db: Session = Depends(get_db)):
+def get_page_skew_debug(
+    page_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
+):
     """
     Misst den Schrägwinkel (Skew) mit detaillierten Debug-Informationen.
 
@@ -1456,7 +1475,11 @@ def set_deskew_angle(
 
 
 @router.get("/{page_id}/deskewed-image")
-def get_deskewed_page_image(page_id: int, db: Session = Depends(get_db)):
+def get_deskewed_page_image(
+    page_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
+):
     """
     Gibt das begradigte (deskewed) Bild einer Seite zurück.
 
@@ -1494,7 +1517,11 @@ def get_deskewed_page_image(page_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{page_id}/skew/lines")
-def get_page_skew_lines(page_id: int, db: Session = Depends(get_db)):
+def get_page_skew_lines(
+    page_id: int,
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
+):
     """
     Gibt die erkannten Linien für die Schräglagen-Erkennung zurück.
 
@@ -1623,6 +1650,7 @@ def get_page_inspect(
         None,
         description="Optional: 'reading_order' = BBoxen in Lesereihenfolge (oben→unten, links→rechts)",
     ),
+    _user=Depends(require_page_view),
 ):
     """
     Hole Page Inspect Daten mit Bounding Boxes für Leaflet-View

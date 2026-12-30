@@ -120,6 +120,25 @@ def test_login_funktioniert_mit_schluessel_auch_bei_debug_aus(db, monkeypatch):
     assert client.get("/auth/me").status_code == 200
 
 
+def test_default_secret_wird_auch_bei_debug_abgelehnt(db, monkeypatch):
+    """Der fruehere DEBUG-Bypass ist weg: Default-Secret gilt nie als gueltig."""
+    monkeypatch.setenv("AUTH_SECRET_KEY", auth_api.DEFAULT_SECRET)
+    monkeypatch.setattr(settings, "debug", True)
+
+    res = _anmelden()
+
+    assert res.status_code == 503
+    assert auth_api._session_secret_usable() is False
+
+    # Auch ein damit selbst signiertes Token wird nicht akzeptiert.
+    payload = "1:" + datetime.now(timezone.utc).isoformat()
+    signature = hmac.new(
+        auth_api.DEFAULT_SECRET.encode(), payload.encode(), hashlib.sha256
+    ).hexdigest()
+    token = base64.urlsafe_b64encode(f"{payload}:{signature}".encode()).decode()
+    assert auth_api._verify_session_token(token) is None
+
+
 # ─── Token-Ablauf und Widerruf ──────────────────────────────────────────────
 
 
@@ -147,6 +166,51 @@ def test_logout_widerruft_token_serverseitig(db):
     # Token von Hand als Cookie anhaengen -- so sieht ein Dieb aus.
     res2 = client.get("/auth/me", headers={"Cookie": f"rotary_session={token}"})
     assert res2.status_code == 401
+
+
+def test_logout_widerruf_ueberlebt_neustart(db):
+    """Der Widerruf liegt in der DB, nicht nur im RAM-Cache."""
+    res = _anmelden()
+    assert res.status_code == 200
+    token = res.json()["access_token"]
+    client.post("/auth/logout")
+    client.cookies.clear()
+
+    # Neustart simulieren: RAM-Cache leeren.
+    auth_api._revoked_tokens.clear()
+    res2 = client.get("/auth/me", headers={"Cookie": f"rotary_session={token}"})
+    assert res2.status_code == 401
+
+
+def test_client_ip_ignoriert_xff_von_nicht_vertrauenswuerdigem_peer():
+    """Direkte Clients (LAN auf 8085) koennen die IP nicht faelschen."""
+    from starlette.requests import Request
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/auth/login",
+        "headers": [(b"x-forwarded-for", b"1.2.3.4")],
+        "client": ("192.168.1.50", 12345),
+        "scheme": "http",
+        "server": ("backend", 8000),
+        "query_string": b"",
+    }
+    assert auth_api._client_ip(Request(scope)) == "192.168.1.50"
+
+    # Vom Docker-Proxy (172.x) kommend zaehlt der rechte, nicht-vertrauens-
+    # wuerdige Eintrag -- gespoofte linke Eintraege werden ignoriert.
+    scope["client"] = ("172.18.0.4", 12345)
+    scope["headers"] = [(b"x-forwarded-for", b"6.6.6.6, 203.0.113.9, 172.18.0.2")]
+    assert auth_api._client_ip(Request(scope)) == "203.0.113.9"
+
+
+def test_rate_limit_dict_ist_begrenzt(monkeypatch):
+    """Anonyme Requests mit Zufalls-Usernamen fuellen nicht den Speicher."""
+    monkeypatch.setattr(auth_api, "LOGIN_MAX_KEYS", 3)
+    for i in range(20):
+        auth_api._record_login_failure([f"user:zufall-{i}"])
+    assert len(auth_api._login_failures) <= 3
 
 
 # ─── Rate-Limit ─────────────────────────────────────────────────────────────
@@ -211,7 +275,15 @@ def test_https_only_leitet_klartext_weiter(monkeypatch):
     assert res.status_code == 308
     assert "q=test" in res.headers["location"]
 
-    # Der Proxy meldet TLS -- dann wird durchgereicht.
+    # Ein manipulierte X-Forwarded-Proto von einem nicht vertrauens-
+    # wuerdigen Client wird ignoriert (kein Redirect-Bypass).
+    res = client.get(
+        "/", headers={"X-Forwarded-Proto": "https"}, follow_redirects=False
+    )
+    assert res.status_code == 308
+
+    # Der vertrauenswuerdige Proxy meldet TLS -- dann wird durchgereicht.
+    monkeypatch.setattr(auth_api, "_is_trusted_proxy", lambda ip: True)
     res = client.get(
         "/", headers={"X-Forwarded-Proto": "https"}, follow_redirects=False
     )
@@ -223,3 +295,29 @@ def test_health_bleibt_ohne_tls_erreichbar(monkeypatch):
     monkeypatch.setattr(settings, "https_only", True)
 
     assert client.get("/health").status_code == 200
+
+
+# ─── Admin-Erstanlage ───────────────────────────────────────────────────────
+
+
+def test_admin_erstanlage_nutzt_kein_admin_passwort(monkeypatch):
+    """Ohne Admin wird ein zufaelliges Passwort erzeugt, nie 'admin'."""
+    from src.rotary_archiv.services.auth_service import (
+        ensure_admin_exists,
+        verify_password,
+    )
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    monkeypatch.delenv("ADMIN_INITIAL_PASSWORD", raising=False)
+
+    admin = ensure_admin_exists(session)
+
+    assert admin.role == UserRole.ADMIN
+    assert verify_password("admin", admin.password_hash) is False
+    assert len(admin.password_hash) > 20

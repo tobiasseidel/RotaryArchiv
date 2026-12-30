@@ -169,19 +169,17 @@ async def haertungs_check():
     from src.rotary_archiv.api.auth import _secret_is_strong
 
     if not _secret_is_strong():
-        if settings.debug:
-            logger.warning(
-                "AUTH_SECRET_KEY fehlt oder ist noch der Standardwert -- "
-                "im Entwicklungsmodus toleriert. VOR dem Internet-Exponieren "
-                "PFLICHT: starken Zufallswert (mind. 16 Zeichen) setzen."
-            )
-        else:
-            logger.error(
-                "AUTH_SECRET_KEY fehlt oder ist der Standardwert! Die "
-                "Anmeldung antwortet mit 503, bis ein eigener Schluessel "
-                "(mind. 16 Zeichen, z. B. 'openssl rand -hex 32') in der "
-                "Portainer-Umgebung gesetzt und der Container neu gestartet ist."
-            )
+        logger.error(
+            "AUTH_SECRET_KEY fehlt, ist zu kurz oder ist der Standardwert! "
+            "Der Betrieb wird abgebrochen: ohne eigenen Schluessel (mind. 16 "
+            "Zeichen, z. B. 'openssl rand -hex 32') koennte sich jeder selbst "
+            "ein Admin-Token signieren. Der Debug-Modus ist dafuer KEINE "
+            "Ausnahme mehr."
+        )
+        raise RuntimeError(
+            "AUTH_SECRET_KEY fehlt oder ist schwach (mind. 16 Zeichen, nicht "
+            "der Standardwert). Bitte in der Umgebung setzen und neu starten."
+        )
     if settings.https_only:
         logger.info(
             "HTTPS_ONLY aktiv: Session-Cookie mit 'secure', Klartext-Anfragen "
@@ -238,20 +236,24 @@ app.add_middleware(RequestLoggingMiddleware)
 
 # CORS Middleware
 def _cors_origins() -> list[str]:
-    """Whitelist: nur Entwicklungsserver und die oeffentliche Basis-URL.
+    """Whitelist: Entwicklungs-Origins nur bei DEBUG, sonst PUBLIC_ORIGIN.
 
-    Der vorherige ``*`` war fuer den oeffentlichen Betrieb falsch (und
-    wirkungslos, weil Browser ``credentials`` zusammen mit ``*`` ablehnen).
     Produktiv laeuft das Frontend same-origin ueber den nginx-Proxy --
-    dort braucht es CORS ueberhaupt nicht; ``PUBLIC_ORIGIN`` deckt den
-    Fall ab, dass die API separat erreichbar sein soll.
+    dort braucht es CORS ueberhaupt nicht. Die lokalen Entwicklungs-
+    Origins flogen vorher auch in Produktion mit ``credentials`` mit;
+    ein fremdes Browser-Skript auf dem Rechner eines angemeldeten
+    Nutzers haette die API damit mit dessen Cookie ansprechen koennen.
     """
-    origins = [
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:8080",
-        "http://localhost:8085",
-    ]
+    origins: list[str] = []
+    if settings.debug:
+        origins.extend(
+            [
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+                "http://localhost:8080",
+                "http://localhost:8085",
+            ]
+        )
     if settings.public_origin:
         origins.append(settings.public_origin.rstrip("/"))
     return origins
@@ -277,13 +279,23 @@ class HttpsEnforcementMiddleware(BaseHTTPMiddleware):
             # Der Container-Healthcheck laeuft per HTTP auf localhost --
             # ihn zu blockieren wuerde die Instanz als "down" melden.
             return await call_next(request)
-        forwarded_proto = (
-            request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-        )
+        forwarded_proto = ""
+        if auth._is_trusted_proxy(request.client.host if request.client else ""):
+            forwarded_proto = (
+                request.headers.get("x-forwarded-proto", "")
+                .split(",")[0]
+                .strip()
+                .lower()
+            )
         if request.url.scheme == "https" or forwarded_proto == "https":
             return await call_next(request)
-        host = request.headers.get("host") or request.url.netloc
-        target = f"https://{host}{request.url.path}"
+        # Redirect nur auf die konfigurierte oeffentliche Basis, sonst kann
+        # ein manipulierter Host-Header das Ziel bestimmen.
+        if settings.public_origin:
+            target = f"{settings.public_origin.rstrip('/')}{request.url.path}"
+        else:
+            host = request.headers.get("host") or request.url.netloc
+            target = f"https://{host}{request.url.path}"
         if request.url.query:
             target += f"?{request.url.query}"
         return RedirectResponse(target, status_code=308)

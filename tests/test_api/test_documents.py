@@ -60,11 +60,19 @@ class TestDocumentsAPI:
         assert response.status_code == 404
 
     @patch("src.rotary_archiv.api.documents.document_service")
-    def test_upload_document_success(self, mock_service):
-        """Test: Erfolgreicher Dokument-Upload"""
+    def test_upload_document_success(self, mock_service, tmp_path, monkeypatch):
+        """Test: Erfolgreicher Dokument-Upload (gestreamt, mit PDF-Signatur)"""
         from datetime import datetime
 
+        from src.rotary_archiv.api import documents as documents_api
         from src.rotary_archiv.core.models import Document, DocumentStatus
+
+        ziel = tmp_path / "upload.pdf"
+        monkeypatch.setattr(
+            documents_api,
+            "new_upload_path",
+            lambda filename: (ziel, "data/documents/upload.pdf"),
+        )
 
         mock_document = Document(
             id=1,
@@ -76,10 +84,10 @@ class TestDocumentsAPI:
         )
         mock_document.created_at = datetime.now()
         mock_document.updated_at = datetime.now()
-        mock_service.create_document.return_value = mock_document
+        mock_service.create_document_from_path.return_value = mock_document
 
-        # Upload Request
-        file_content = b"fake pdf content"
+        # Upload Request mit gueltiger PDF-Signatur
+        file_content = b"%PDF-1.4 fake pdf content"
         files = {"file": ("test.pdf", io.BytesIO(file_content), "application/pdf")}
         response = client.post("/api/documents", files=files)
 
@@ -87,3 +95,41 @@ class TestDocumentsAPI:
         assert response.status_code in [200, 201]
         data = response.json()
         assert "id" in data or "document_id" in data
+        # Interner Pfad wird nicht mehr ausgegeben.
+        assert "file_path" not in data
+
+    def test_upload_ohne_pdf_signatur_ist_400(self, tmp_path, monkeypatch):
+        from src.rotary_archiv.api import documents as documents_api
+
+        ziel = tmp_path / "upload.pdf"
+        monkeypatch.setattr(
+            documents_api,
+            "new_upload_path",
+            lambda filename: (ziel, "data/documents/upload.pdf"),
+        )
+        files = {"file": ("test.pdf", io.BytesIO(b"kein pdf"), "application/pdf")}
+        response = client.post("/api/documents", files=files)
+        assert response.status_code == 400
+        assert not ziel.exists()
+
+    def test_upload_zu_gross_ist_413(self, tmp_path, monkeypatch):
+        from src.rotary_archiv.api import documents as documents_api
+        from src.rotary_archiv.config import settings as app_settings
+
+        ziel = tmp_path / "upload.pdf"
+        monkeypatch.setattr(
+            documents_api,
+            "new_upload_path",
+            lambda filename: (ziel, "data/documents/upload.pdf"),
+        )
+        monkeypatch.setattr(app_settings, "max_upload_bytes", 10)
+        files = {
+            "file": (
+                "test.pdf",
+                io.BytesIO(b"%PDF-1.4 " + b"x" * 100),
+                "application/pdf",
+            )
+        }
+        response = client.post("/api/documents", files=files)
+        assert response.status_code == 413
+        assert not ziel.exists()

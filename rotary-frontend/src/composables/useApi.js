@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { useAuthStore } from '@/stores/auth'
 import personsJson from '@/mocks/persons.json'
 import documentsJson from '@/mocks/documents.json'
 import featuredJson from '@/mocks/featured.json'
@@ -39,7 +40,7 @@ export function useApi() {
       if (USE_MOCK) {
         const person = personsJson.find(p => p.slug === slug)
         if (!person) throw new Error('Person not found')
-        if (!person.is_public && !isAuthenticated()) return toStub(person)
+        if (!person.is_public && !useAuthStore().isAuthenticated) return toStub(person)
         return person
       }
       const res = await fetch(`${API_BASE}/persons/${slug}`)
@@ -160,10 +161,6 @@ export function useApi() {
     } finally {
       loading.value = false
     }
-  }
-
-  function isAuthenticated() {
-    return !!localStorage.getItem('access_token')
   }
 
   return {

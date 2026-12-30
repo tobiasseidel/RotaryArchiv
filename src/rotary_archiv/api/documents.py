@@ -3,6 +3,7 @@ API Endpoints für Dokumente
 """
 
 import logging
+from pathlib import Path
 
 from fastapi import (
     APIRouter,
@@ -26,6 +27,7 @@ from src.rotary_archiv.api.schemas import (
     DocumentUpdate,
     UnassignedPageItem,
 )
+from src.rotary_archiv.config import settings
 from src.rotary_archiv.core.database import get_db
 from src.rotary_archiv.core.models import (
     Document,
@@ -40,6 +42,7 @@ from src.rotary_archiv.services.document_service import (
     DocumentServiceError,
     InvalidPageError,
 )
+from src.rotary_archiv.utils.file_handler import new_upload_path
 
 # NOTE: NLP-Klassifikation vorerst nicht verwendet
 CLASSIFIER_AVAILABLE = False
@@ -57,6 +60,7 @@ async def create_document(
     """
     Lade neues Dokument hoch
     """
+    upload_path: Path | None = None
     try:
         if not file.filename:
             raise HTTPException(
@@ -64,34 +68,72 @@ async def create_document(
                 detail="Kein Dateiname angegeben",
             )
 
-        file_content = await file.read()
+        # Upload stueckweise auf Platte schreiben statt komplett in den RAM.
+        # Die Obergrenze gilt zusaetzlich zum Proxy-Limit (512m).
+        upload_path, relative_path = new_upload_path(file.filename)
+        max_bytes = settings.max_upload_bytes
+        total = 0
+        first_chunk = b""
+        with open(upload_path, "wb") as target:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                if not first_chunk:
+                    first_chunk = chunk[:5]
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=(
+                            "Datei ist zu gross "
+                            f"(Limit: {max_bytes // (1024 * 1024)} MB)"
+                        ),
+                    )
+                target.write(chunk)
 
-        if len(file_content) == 0:
+        if total == 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="Datei ist leer"
             )
 
-        db_document = document_service.create_document(
+        is_pdf = file.filename.lower().endswith(".pdf") or (
+            (file.content_type or "").lower() == "application/pdf"
+        )
+        if is_pdf and not first_chunk.startswith(b"%PDF-"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Datei ist kein gueltiges PDF (Signatur fehlt)",
+            )
+
+        db_document = document_service.create_document_from_path(
             db,
-            file_content=file_content,
+            file_path=relative_path,
             filename=file.filename,
             content_type=file.content_type or "application/octet-stream",
+            file_size=total,
         )
         return db_document
 
     except HTTPException:
+        if upload_path is not None and upload_path.exists():
+            upload_path.unlink(missing_ok=True)
         raise
     except DocumentServiceError as e:
+        if upload_path is not None and upload_path.exists():
+            upload_path.unlink(missing_ok=True)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         ) from e
     except Exception as e:
-        logging.error("Upload Fehler: %s", e)
+        logging.error("Upload Fehler: %s", e, exc_info=True)
+        if upload_path is not None and upload_path.exists():
+            upload_path.unlink(missing_ok=True)
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Fehler beim Hochladen: {e!s}",
+            detail="Fehler beim Hochladen",
         ) from e
 
 

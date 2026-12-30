@@ -106,17 +106,31 @@ def seiten_ids(db) -> list[int]:
 @pytest.mark.api
 @pytest.mark.unit
 def test_notes_all_zeigt_auch_fremde_und_herrenlose_notizen(db):
-    """Alle Notizen sind sichtbar - fremder Autor, Anzeigename ohne Konto, NULL."""
-    eigene = notiz_anlegen(db, "viewer1", "meine")
+    """Admin sieht alle Notizen - fremder Autor, Anzeigename ohne Konto, NULL."""
+    eigene = notiz_anlegen(db, "admin1", "meine")
     fremd = notiz_anlegen(db, "fremd1", "fremde")
     herrenlos = notiz_anlegen(db, None, "ohne autor")
     altname = notiz_anlegen(db, "Alter Anzeigename", "migriert")
 
-    anmelden("viewer1")
+    anmelden("admin1")
     antwort = client.get("/api/notes/all")
     assert antwort.status_code == 200
     ids = {n["id"] for n in antwort.json()}
     assert ids >= {eigene, fremd, herrenlos, altname}
+
+
+@pytest.mark.api
+@pytest.mark.unit
+def test_notes_all_ist_admin_sache(db):
+    """Viewer und Editor duerfen die globale Notizliste nicht lesen."""
+    notiz_anlegen(db, "fremd1", "fremd")
+
+    anmelden("viewer1")
+    assert client.get("/api/notes/all").status_code == 403
+
+    client.cookies.clear()
+    anmelden("fremd1")
+    assert client.get("/api/notes/all").status_code == 403
 
 
 @pytest.mark.api
@@ -142,7 +156,7 @@ def test_notes_all_ignoriert_box_typ_note(db):
     )
     db.commit()
 
-    anmelden("viewer1")
+    anmelden("admin1")
     ids = {n["id"] for n in client.get("/api/notes/all").json()}
     assert note in ids
     assert len(ids) == 1
@@ -153,12 +167,16 @@ def test_notes_all_ignoriert_box_typ_note(db):
 
 @pytest.mark.api
 @pytest.mark.unit
-def test_notes_shared_fuer_viewer_erreichbar(db):
-    """Viewer darf geteilte Notizen lesen (vorher 403 ueber NOTE_VIEW_SHARED)."""
+def test_notes_shared_fuer_viewer_gesperrt_editor_erlaubt(db):
+    """Rechte-Matrix: /shared nur Admin/Editor, Viewer nicht."""
     geteilt = notiz_anlegen(db, "fremd1", "geteilt", shared=True)
     privat = notiz_anlegen(db, "fremd1", "privat", shared=False)
 
     anmelden("viewer1")
+    assert client.get("/api/notes/shared").status_code == 403
+
+    client.cookies.clear()
+    anmelden("fremd1")  # Editor
     antwort = client.get("/api/notes/shared")
     assert antwort.status_code == 200
     ids = {n["id"] for n in antwort.json()}
@@ -242,6 +260,8 @@ def test_nicht_admin_darf_notiz_mit_bestehendem_autor_nicht_uebernehmen(db):
     antwort = client.patch(f"/api/notes/{note_id}", json={"note_author": "viewer1"})
     assert antwort.status_code == 403
     # Unveraendert: weiterhin fremd1's Notiz (GET /{id} wuerde viewer1 403 geben).
+    client.cookies.clear()
+    anmelden("admin1")
     nach = {n["id"]: n for n in client.get("/api/notes/all").json()}
     assert nach[note_id]["note_author"] == "fremd1"
 
@@ -277,12 +297,12 @@ def test_herrenlos_auch_bei_unbekanntem_autor_namen(db):
 @pytest.mark.api
 @pytest.mark.unit
 def test_response_felder_mine_und_assignable(db):
-    meine = notiz_anlegen(db, "viewer1", "meine")
-    fremde = notiz_anlegen(db, "fremd1", "fremd")
-    herrenlos = notiz_anlegen(db, None, "herrenlos")
+    meine = notiz_anlegen(db, "fremd1", "meine", shared=True)
+    fremde = notiz_anlegen(db, "viewer1", "fremd", shared=True)
+    herrenlos = notiz_anlegen(db, None, "herrenlos", shared=True)
 
-    anmelden("viewer1")
-    nach = {n["id"]: n for n in client.get("/api/notes/all").json()}
+    anmelden("fremd1")  # Editor: sieht geteilte Notizen, nicht die globale Liste
+    nach = {n["id"]: n for n in client.get("/api/notes/shared").json()}
 
     assert nach[meine]["mine"] is True
     # Eigenes Konto existiert → Notiz ist zugeordnet, nicht herrenlos.

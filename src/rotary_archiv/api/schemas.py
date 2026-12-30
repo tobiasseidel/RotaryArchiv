@@ -235,7 +235,7 @@ class DocumentResponse(DocumentBase):
     """Schema für Dokument-Response"""
 
     id: int
-    file_path: str
+    # Interner Pfad wird bewusst NICHT ausgeliefert (Pfad-Disclosure).
     file_type: str
     file_size: int | None = None
     parent_document_id: int | None = None
@@ -615,8 +615,8 @@ class UserResponse(BaseModel):
 class LoginRequest(BaseModel):
     """Login-Request"""
 
-    username: str
-    password: str
+    username: str = Field(..., min_length=1, max_length=100)
+    password: str = Field(..., min_length=1, max_length=200)
 
 
 class LoginResponse(BaseModel):
@@ -632,7 +632,7 @@ class UserCreate(BaseModel):
 
     username: str = Field(..., min_length=3, max_length=100)
     display_name: str = Field(..., min_length=1, max_length=255)
-    password: str = Field(..., min_length=6)
+    password: str = Field(..., min_length=8, max_length=200)
     role: str = Field(default="viewer", pattern="^(admin|editor|viewer)$")
 
 
@@ -642,7 +642,7 @@ class UserUpdate(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=255)
     role: str | None = Field(default=None, pattern="^(admin|editor|viewer)$")
     is_active: bool | None = None
-    password: str | None = Field(default=None, min_length=6)
+    password: str | None = Field(default=None, min_length=8, max_length=200)
 
 
 class PasswordReset(BaseModel):
@@ -655,15 +655,15 @@ class PasswordReset(BaseModel):
     zurücksetzen" funktionierte nie).
     """
 
-    password: str = Field(..., min_length=6)
+    password: str = Field(..., min_length=8, max_length=200)
 
 
 class ProfileUpdate(BaseModel):
     """Eigenes Profil aktualisieren"""
 
     display_name: str | None = Field(default=None, min_length=1, max_length=255)
-    current_password: str | None = Field(default=None)
-    new_password: str | None = Field(default=None, min_length=6)
+    current_password: str | None = Field(default=None, max_length=200)
+    new_password: str | None = Field(default=None, min_length=8, max_length=200)
 
 
 # NOTE: Folgende Schemas sind vorerst nicht verwendet (für später):

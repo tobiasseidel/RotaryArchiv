@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from src.rotary_archiv.api.auth import get_current_user, require_permission
+from src.rotary_archiv.api.auth import require_permission
 from src.rotary_archiv.core.database import get_db
 from src.rotary_archiv.core.models import BBox, DocumentPage, User
 from src.rotary_archiv.core.permissions import Permissions
@@ -151,9 +151,9 @@ def list_my_notes(
 @router.get("/shared", response_model=list[NoteResponse])
 def list_shared_notes(
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission(Permissions.NOTE_VIEW_SHARED)),
 ):
-    """Alle geteilten Notizen - künftig für alle Rollen nach Anmeldung."""
+    """Alle geteilten Notizen (Admin/Editor laut Rechte-Matrix)."""
     notes = (
         db.query(BBox)
         .filter(
@@ -169,9 +169,9 @@ def list_shared_notes(
 @router.get("/all", response_model=list[NoteResponse])
 def list_all_notes(
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission(Permissions.NOTE_VIEW_ALL)),
 ):
-    """ALLE Notizen - ohne shared-/Autor-Filter (nur Anmeldung nötig).
+    """ALLE Notizen - ohne shared-/Autor-Filter (nur Admin).
 
     Steht vor `GET /{note_id}`, sonst würde die int-Route `/all` abfangen.
     """

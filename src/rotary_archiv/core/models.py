@@ -715,6 +715,24 @@ class User(Base):
         return f"<User(id={self.id}, username='{self.username}', role='{self.role}')>"
 
 
+class RevokedToken(Base):
+    """Widerrufene Session-Tokens (Logout), persistent ueber Neustarts.
+
+    Gespeichert wird nur der SHA-256-Hash des Tokens, nie das Token selbst.
+    Abgelaufene Eintraege werden beim Login/Logout aufgeraeumt.
+    """
+
+    __tablename__ = "revoked_tokens"
+
+    token_hash = Column(String(64), primary_key=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+    def __repr__(self) -> str:
+        return (
+            f"<RevokedToken(hash={self.token_hash[:12]}..., expires={self.expires_at})>"
+        )
+
+
 class AppSetting(Base):
     """Globale App-Einstellungen (Key-Value), z. B. für OCR-Sichtung."""
 

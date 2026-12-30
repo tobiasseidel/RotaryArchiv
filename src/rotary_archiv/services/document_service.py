@@ -79,7 +79,36 @@ def create_document(
 
     file_path = save_uploaded_file(file_content, filename)
     file_size = get_file_size(file_path)
+    return _create_document_record(db, file_path, filename, content_type, file_size)
 
+
+def create_document_from_path(
+    db: Session,
+    file_path: str,
+    filename: str,
+    content_type: str,
+    file_size: int,
+) -> Document:
+    """Dokument aus einer bereits gestreamten Upload-Datei anlegen.
+
+    Der Upload-Endpunkt schreibt die Datei stueckweise mit Groessenlimit
+    und uebergibt hier nur noch den relativen Pfad.
+    """
+    if not filename:
+        raise DocumentServiceError("Kein Dateiname angegeben")
+    if file_size <= 0:
+        raise DocumentServiceError("Datei ist leer")
+    return _create_document_record(db, file_path, filename, content_type, file_size)
+
+
+def _create_document_record(
+    db: Session,
+    file_path: str,
+    filename: str,
+    content_type: str,
+    file_size: int,
+) -> Document:
+    """DB-Eintrag, Seiten und OCR-Jobs zu einer gespeicherten Datei anlegen."""
     db_document = Document(
         filename=filename,
         file_path=file_path,

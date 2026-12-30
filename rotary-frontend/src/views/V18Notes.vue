@@ -28,19 +28,30 @@ onMounted(async () => {
   await loadNotes()
 })
 
+const canSeeShared = computed(() => authStore.isEditor)
+const canSeeAll = computed(() => authStore.isAdmin)
+
 async function loadNotes() {
   loading.value = true
   try {
-    // Alle drei Listen sind fuer jede Rolle abrufbar (Richtung:
-    // „Alles sehen, eigene Notizen schreiben").
-    const [myRes, sharedRes, allRes] = await Promise.all([
-      fetch('/api/notes/me', { credentials: 'include' }),
-      fetch('/api/notes/shared', { credentials: 'include' }),
-      fetch('/api/notes/all', { credentials: 'include' }),
-    ])
+    // Rechte-Matrix: /shared nur Admin/Editor, /all nur Admin.
+    // Viewer laedt nur die eigenen Notizen und fragt die anderen Endpunkte
+    // gar nicht erst ab (die Backend-Routen liefern sonst 403).
+    const requests = [fetch('/api/notes/me', { credentials: 'include' })]
+    if (canSeeShared.value) {
+      requests.push(fetch('/api/notes/shared', { credentials: 'include' }))
+    }
+    if (canSeeAll.value) {
+      requests.push(fetch('/api/notes/all', { credentials: 'include' }))
+    }
+    const [myRes, sharedRes, allRes] = await Promise.all(requests)
     if (myRes.ok) notes.value = await myRes.json()
-    if (sharedRes.ok) sharedNotes.value = await sharedRes.json()
-    if (allRes.ok) allNotes.value = await allRes.json()
+    if (sharedRes?.ok) sharedNotes.value = await sharedRes.json()
+    if (allRes?.ok) allNotes.value = await allRes.json()
+    if (!canSeeShared.value) sharedNotes.value = []
+    if (!canSeeAll.value) allNotes.value = []
+    if (filterTab.value === 'shared' && !canSeeShared.value) filterTab.value = 'mine'
+    if (filterTab.value === 'all' && !canSeeAll.value) filterTab.value = 'mine'
   } finally {
     loading.value = false
   }
@@ -214,10 +225,12 @@ const displayedNotes = computed(() => {
           @click="filterTab = 'mine'"
         >Meine Notizen ({{ notes.length }})</button>
         <button
+          v-if="canSeeShared"
           :class="['tab', filterTab === 'shared' && 'active']"
           @click="filterTab = 'shared'"
         >Geteilte Notizen ({{ sharedNotes.length }})</button>
         <button
+          v-if="canSeeAll"
           :class="['tab', filterTab === 'all' && 'active']"
           @click="filterTab = 'all'"
         >Alle Notizen ({{ allNotes.length }})</button>

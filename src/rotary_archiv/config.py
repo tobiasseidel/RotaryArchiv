@@ -113,6 +113,18 @@ class Settings(BaseSettings):
 
     sqlite_path: str = "./rotary_archiv.db"  # Pfad zur SQLite-DB
 
+    # Uploads: harte Obergrenze, damit ein einzelner Request nicht den
+    # Speicher sprengt. Muss zum client_max_body_size der Proxys passen
+    # (nginx-frontend.conf und NPM: 512m).
+    max_upload_bytes: int = 512 * 1024 * 1024
+
+    # Reverse-Proxy-Vertrauen fuer X-Forwarded-For/Proto: nur Verbindungen
+    # von diesen Adressen duerfen Client-IP-Header setzen. Standard sind
+    # Loopback und die Docker-Brueckennetze (dort laufen NPM und der innere
+    # nginx). Direkte LAN-Clients auf Port 8085 sind NICHT vertrauenswuerdig
+    # und koennen die Rate-Limit-IP damit nicht faelschen.
+    trusted_proxies: str = "127.0.0.1,::1,172.16.0.0/12"
+
     # Automatische Daten-Laeufe (Wort-Backfill + Wort-Geometrie).
     #
     # Die Produktiv-Instanz wird mit Portainer aus git gezogen und hat keine
@@ -174,7 +186,7 @@ class Settings(BaseSettings):
         als auch Ollama-Format (message.content).
         """
         # OpenAI-Format: choices[0].message.content
-        if "choices" in data and data["choices"]:
+        if data.get("choices"):
             choice = data["choices"][0]
             message = choice.get("message") or choice.get("delta") or {}
             return message.get("content") or ""

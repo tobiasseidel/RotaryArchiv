@@ -131,8 +131,9 @@ export const router = createRouter({
 router.beforeEach(async (to, from, next) => {
   const authStore = useAuthStore()
 
-  // Beim ersten Laden: User-Daten laden wenn Token vorhanden
-  if (authStore.token && !authStore.user) {
+  // Beim ersten Laden: Session ueber das HttpOnly-Cookie pruefen.
+  // Kein localStorage-Token mehr -- die Wahrheit liegt beim Server.
+  if (!authStore.initialized) {
     await authStore.fetchMe()
   }
 

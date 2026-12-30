@@ -33,6 +33,24 @@ def ensure_exports_dir() -> Path:
     return exports_path
 
 
+def new_upload_path(filename: str) -> tuple[Path, str]:
+    """Lege Zielpfad fuer einen Upload an (Datei noch nicht geschrieben).
+
+    Gibt (absoluter Pfad, relativer DB-Pfad) zurueck. Der Aufrufer schreibt
+    die Datei selbst -- so kann der Upload-Stream groesser unabhaengig von
+    der Dateigroesse in Stuecken auf die Platte laufen.
+    """
+    docs_dir = ensure_documents_dir()
+    file_ext = Path(filename).suffix if filename else ".bin"
+    unique_filename = f"{uuid.uuid4()}{file_ext}"
+    file_path = docs_dir / unique_filename
+    try:
+        relative_path = str(file_path.relative_to(Path.cwd()))
+    except ValueError:
+        relative_path = str(file_path)
+    return file_path, relative_path
+
+
 def save_uploaded_file(file_content: bytes, filename: str) -> str:
     """
     Speichere hochgeladene Datei

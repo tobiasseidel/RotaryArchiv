@@ -1344,9 +1344,7 @@ async def get_bbox_crop_preview(
         # Lade Seitenbild
         pdf_path = get_file_path(document.file_path)
         if not pdf_path.exists():
-            raise HTTPException(
-                status_code=404, detail=f"PDF-Datei nicht gefunden: {pdf_path}"
-            )
+            raise HTTPException(status_code=404, detail="PDF-Datei nicht gefunden")
 
         # Hole OCR-Bild-Dimensionen (wie in bbox_ocr.py)
         ocr_image_width = ocr_result.image_width
@@ -2300,7 +2298,7 @@ async def add_multiple_bboxes(
             file_path = get_file_path(page.file_path)
             if not file_path.exists():
                 raise HTTPException(
-                    status_code=404, detail=f"Seiten-Datei nicht gefunden: {file_path}"
+                    status_code=404, detail="Seiten-Datei nicht gefunden"
                 )
 
             is_img = (
@@ -2339,9 +2337,7 @@ async def add_multiple_bboxes(
             # Virtuelle Seite: aus PDF extrahieren
             pdf_path = get_file_path(document.file_path)
             if not pdf_path.exists():
-                raise HTTPException(
-                    status_code=404, detail=f"PDF nicht gefunden: {pdf_path}"
-                )
+                raise HTTPException(status_code=404, detail="PDF nicht gefunden")
             full_image = extract_page_as_image(
                 str(pdf_path), page.page_number, dpi=settings.pdf_extraction_dpi
             )

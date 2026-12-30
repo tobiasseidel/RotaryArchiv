@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { marked } from 'marked'
+import DOMPurify from 'dompurify'
 import { useApi } from '@/composables/useApi'
 import { viewerLocation } from '@/composables/useViewerContext'
 import { useAuthStore } from '@/stores/auth'
@@ -28,7 +29,14 @@ const renderedBody = computed(() => {
       return match
     })
   }
-  return html
+  // Story-Body kommt aus dem Editor und wird als HTML gerendert:
+  // ohne Sanitizing koennte ein Editor ueber rohes HTML/<img onerror=...>
+  // Scriptcode im Kontext seines Browsers ausfuehren (Stored XSS).
+  return DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe', 'object', 'embed'],
+    FORBID_ATTR: ['style']
+  })
 })
 
 const formattedDate = computed(() => {
