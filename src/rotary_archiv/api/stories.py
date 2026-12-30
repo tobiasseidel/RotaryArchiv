@@ -20,6 +20,10 @@ from src.rotary_archiv.services.note_locations import note_orte
 router = APIRouter(prefix="/api/stories", tags=["stories"])
 
 
+def _ist_admin(user) -> bool:
+    return str(getattr(user.role, "value", user.role)) == "admin"
+
+
 def _story_to_detail(story: Story, db: Session) -> StoryDetail:
     """Hilfsfunktion: Story + Notes → StoryDetail"""
     bboxes = story.notes or []
@@ -130,6 +134,14 @@ def create_story(
     user=Depends(require_permission(Permissions.STORY_CREATE)),
 ):
     """Neue Story anlegen und optional Notes zuweisen."""
+    # STORY_PUBLISH ist admin-only; ein Editor darf keine Story direkt
+    # veroeffentlichen oder als Featured markieren. created_by kommt aus
+    # der Session, nicht aus dem Request-Body (nicht faelschbar).
+    if not _ist_admin(user) and (body.is_published or body.is_featured):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Nur Admins dürfen Stories veröffentlichen oder featuren",
+        )
     existing = db.query(Story).filter(Story.slug == body.slug).first()
     if existing:
         raise HTTPException(
@@ -145,7 +157,7 @@ def create_story(
         image_url=body.image_url,
         is_published=body.is_published,
         is_featured=body.is_featured,
-        created_by=body.created_by,
+        created_by=user.username,
     )
     db.add(story)
     db.flush()  # story.id generieren
@@ -177,6 +189,16 @@ def update_story(
         )
 
     update_data = body.model_dump(exclude_unset=True, exclude={"note_ids"})
+    if not _ist_admin(user):
+        # Nur echte Aenderungen an Publish/Featured verbieten -- ein
+        # vollstaendiges Formular, das den unveraenderten Wert mitsendet,
+        # soll beim normalen Bearbeiten nicht scheitern.
+        for feld in ("is_published", "is_featured"):
+            if feld in update_data and update_data[feld] != getattr(story, feld):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=("Nur Admins dürfen Stories veröffentlichen oder featuren"),
+                )
     for field, value in update_data.items():
         setattr(story, field, value)
     db.flush()

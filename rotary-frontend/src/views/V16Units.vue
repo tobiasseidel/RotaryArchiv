@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed } from 'vue'
 import { useAdminStore } from '@/stores/admin'
 import AdminLayout from '@/components/AdminLayout.vue'
 import { viewerLocation } from '@/composables/useViewerContext'
@@ -14,28 +14,64 @@ onMounted(async () => {
   await loadUnits()
 })
 
+const UNIT_FETCH_PARALLEL = 4
+const activeControllers = new Set()
+let disposed = false
+
 async function loadUnits() {
   loadingUnits.value = true
   try {
-    // Lade alle Dokumente, dann für jedes die Units
+    // Dokumente laden, dann Units mit begrenzter Parallelitaet statt
+    // 187 sequenzieller Roundtrips (bei vielen Dokumenten sonst sehr langsam).
     await adminStore.fetchDocuments({ limit: 500 })
-    const allUnits = []
-    for (const doc of adminStore.documents) {
-      try {
-        const res = await fetch(`/api/documents/${doc.id}/units`, { credentials: 'include' })
-        if (res.ok) {
-          const docUnits = await res.json()
-          for (const u of docUnits) {
-            allUnits.push({ ...u, _docFilename: doc.filename, _docId: doc.id })
+    const docs = adminStore.documents
+    const buckets = new Array(docs.length)
+    let nextIndex = 0
+
+    async function worker() {
+      while (!disposed) {
+        const idx = nextIndex++
+        if (idx >= docs.length) return
+        const doc = docs[idx]
+        const controller = new AbortController()
+        activeControllers.add(controller)
+        try {
+          const res = await fetch(`/api/documents/${doc.id}/units`, {
+            credentials: 'include',
+            signal: controller.signal
+          })
+          if (res.ok) {
+            const docUnits = await res.json()
+            buckets[idx] = docUnits.map(u => ({
+              ...u,
+              _docFilename: doc.filename,
+              _docId: doc.id
+            }))
           }
+        } catch (e) {
+          if (e?.name !== 'AbortError') buckets[idx] = []
+        } finally {
+          activeControllers.delete(controller)
         }
-      } catch { /* skip */ }
+      }
     }
-    units.value = allUnits
+
+    const workers = Array.from(
+      { length: Math.min(UNIT_FETCH_PARALLEL, Math.max(1, docs.length)) },
+      () => worker()
+    )
+    await Promise.all(workers)
+    if (!disposed) units.value = buckets.flatMap(b => b || [])
   } finally {
     loadingUnits.value = false
   }
 }
+
+onBeforeUnmount(() => {
+  disposed = true
+  for (const controller of activeControllers) controller.abort()
+  activeControllers.clear()
+})
 
 const filteredUnits = computed(() => {
   if (!searchText.value) return units.value

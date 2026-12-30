@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, computed, watch } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed, watch } from 'vue'
 import { useAdminStore } from '@/stores/admin'
 import AdminLayout from '@/components/AdminLayout.vue'
 import { viewerLocation } from '@/composables/useViewerContext'
@@ -8,7 +8,10 @@ const adminStore = useAdminStore()
 
 const statusFilter = ref(null)
 const searchText = ref('')
-const viewMode = ref('filmstrip') // 'table' | 'filmstrip'
+// Tabelle ist der Standard: die Filmstrip-Ansicht laedt Seitenlisten und
+// viele Preview-Bilder nach und ist dafuer gedacht, bewusst angeschaltet
+// zu werden (dort jetzt sichtbarkeitsbasiert + mit fester Parallelitaet).
+const viewMode = ref('table') // 'table' | 'filmstrip'
 const docPages = ref({})
 const loadingPages = ref({})
 
@@ -66,29 +69,118 @@ function getStatusClass(status) {
   return map[status] || 'status-neutral'
 }
 
+// Seitenlisten nur sichtbarer Filmstrip-Zeilen laden, mit begrenzter
+// Parallelitaet und Abbruch beim Verlassen der Seite. Vorher wurden fuer
+// ALLE Dokumente gleichzeitig Seitenlisten und hunderte Preview-Bilder
+// angefordert -- das hat den Backend-Threadpool blockiert.
+const MAX_PARALLEL_PAGE_LOADS = 3
+const pendingControllers = new Set()
+const loadQueue = []
+const queuedIds = new Set()
+const activeLoads = new Set()
+let rowObserver = null
+const observedRows = new Map()
+let disposed = false
+
 async function loadDocPages(docId) {
-  if (docPages.value[docId]) return
+  if (docPages.value[docId] || loadingPages.value[docId]) return
   loadingPages.value[docId] = true
+  const controller = new AbortController()
+  pendingControllers.add(controller)
   try {
-    const res = await fetch(`/api/pages/document/${docId}`, { credentials: 'include' })
+    const res = await fetch(`/api/pages/document/${docId}`, {
+      credentials: 'include',
+      signal: controller.signal
+    })
     if (res.ok) {
       const data = await res.json()
       docPages.value[docId] = data.pages || []
+    } else {
+      docPages.value[docId] = []
     }
-  } catch {
-    docPages.value[docId] = []
+  } catch (e) {
+    if (e?.name !== 'AbortError') docPages.value[docId] = []
   } finally {
+    pendingControllers.delete(controller)
     loadingPages.value[docId] = false
   }
 }
 
-// Filmstrip: load pages for visible docs
-watch(filteredDocs, async (docs) => {
-  if (viewMode.value === 'filmstrip') {
-    for (const doc of docs) {
-      loadDocPages(doc.id)
-    }
+function runLoadQueue() {
+  if (disposed) return
+  while (activeLoads.size < MAX_PARALLEL_PAGE_LOADS && loadQueue.length) {
+    const docId = loadQueue.shift()
+    queuedIds.delete(docId)
+    if (docPages.value[docId] || loadingPages.value[docId]) continue
+    activeLoads.add(docId)
+    loadDocPages(docId).finally(() => {
+      activeLoads.delete(docId)
+      runLoadQueue()
+    })
   }
+}
+
+function enqueueDocPages(docId) {
+  if (
+    disposed ||
+    docPages.value[docId] ||
+    loadingPages.value[docId] ||
+    queuedIds.has(docId)
+  ) return
+  queuedIds.add(docId)
+  loadQueue.push(docId)
+  runLoadQueue()
+}
+
+function ensureRowObserver() {
+  if (rowObserver || typeof IntersectionObserver === 'undefined') return
+  rowObserver = new IntersectionObserver(
+    entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const docId = Number(entry.target.dataset.docId)
+        if (docId) enqueueDocPages(docId)
+      }
+    },
+    { rootMargin: '200px 0px' }
+  )
+}
+
+function setRowRef(docId, el) {
+  // Vue ruft die Ref-Funktion bei jedem Render auf: nur bei echtem
+  // Elementwechsel beobachten/abmelden.
+  const prev = observedRows.get(docId)
+  if (prev === el) return
+  if (prev && rowObserver) rowObserver.unobserve(prev)
+  observedRows.delete(docId)
+  if (el) {
+    el.dataset.docId = String(docId)
+    observedRows.set(docId, el)
+    ensureRowObserver()
+    rowObserver?.observe(el)
+  }
+}
+
+function disconnectRowObserver() {
+  if (rowObserver) {
+    rowObserver.disconnect()
+    rowObserver = null
+  }
+  observedRows.clear()
+}
+
+watch(viewMode, mode => {
+  if (mode !== 'filmstrip') disconnectRowObserver()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  disconnectRowObserver()
+  for (const controller of pendingControllers) controller.abort()
+  pendingControllers.clear()
+  loadQueue.length = 0
+  queuedIds.clear()
+  activeLoads.clear()
 })
 
 function pageThumbnailUrl(pageId) {
@@ -157,9 +249,14 @@ function formatDate(dateStr) {
         Keine Dokumente gefunden
       </div>
 
-      <!-- Filmstrip View -->
+      <!-- Filmstrip View (Seitenlisten werden erst beim Sichtbarwerden geladen) -->
       <div v-else-if="viewMode === 'filmstrip'" class="filmstrip">
-        <div v-for="doc in filteredDocs" :key="doc.id" class="filmstrip-row">
+        <div
+          v-for="doc in filteredDocs"
+          :key="doc.id"
+          :ref="el => setRowRef(doc.id, el)"
+          class="filmstrip-row"
+        >
           <div class="filmstrip-info">
             <div class="filmstrip-filename">{{ doc.filename }}</div>
             <div class="filmstrip-meta">
@@ -170,8 +267,8 @@ function formatDate(dateStr) {
             </div>
           </div>
           <div class="filmstrip-pages">
-            <div v-if="loadingPages[doc.id]" class="filmstrip-loading">Lade...</div>
-            <div v-else-if="!docPages[doc.id] || docPages[doc.id].length === 0" class="filmstrip-empty">
+            <div v-if="!docPages[doc.id]" class="filmstrip-loading">Lade...</div>
+            <div v-else-if="docPages[doc.id].length === 0" class="filmstrip-empty">
               Keine Seiten
             </div>
             <div v-else class="filmstrip-scroll">
@@ -186,6 +283,7 @@ function formatDate(dateStr) {
                   :src="pageThumbnailUrl(page.id)"
                   :alt="`Seite ${page.page_number}`"
                   loading="lazy"
+                  decoding="async"
                   class="thumb-img"
                 />
                 <span class="thumb-label">{{ page.page_number }}</span>

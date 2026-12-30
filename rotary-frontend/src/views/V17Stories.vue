@@ -85,8 +85,9 @@ async function createStory() {
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ...formData.value,
-        created_by: authStore.user?.username,
+        ...(authStore.isAdmin
+          ? formData.value
+          : (({ is_published, is_featured, ...rest }) => rest)(formData.value)),
         note_ids: selectedNoteIds.value
       })
     })
@@ -126,7 +127,9 @@ async function saveEdit() {
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ...formData.value,
+        ...(authStore.isAdmin
+          ? formData.value
+          : (({ is_published, is_featured, ...rest }) => rest)(formData.value)),
         note_ids: selectedNoteIds.value
       })
     })
@@ -243,11 +246,19 @@ function toggleNoteSelection(noteId) {
             </div>
             <div class="story-status">
               <button
+                v-if="authStore.isAdmin"
                 @click="togglePublished(story)"
                 :class="['toggle-btn', story.is_published ? 'active-green' : 'inactive']"
               >
                 {{ story.is_published ? 'Publiziert' : 'Entwurf' }}
               </button>
+              <span
+                v-else
+                :class="['toggle-btn', story.is_published ? 'active-green' : 'inactive']"
+                :title="story.is_published ? 'Veröffentlicht' : 'Entwurf'"
+              >
+                {{ story.is_published ? 'Publiziert' : 'Entwurf' }}
+              </span>
               <button
                 v-if="authStore.isAdmin"
                 @click="toggleFeatured(story)"
@@ -259,7 +270,11 @@ function toggleNoteSelection(noteId) {
           </div>
           <div class="story-actions">
             <button @click="openEdit(story)" class="action-btn">Bearbeiten</button>
-            <button @click="deleteStory(story)" class="action-btn danger">Löschen</button>
+            <button
+              v-if="authStore.isAdmin"
+              @click="deleteStory(story)"
+              class="action-btn danger"
+            >Löschen</button>
           </div>
         </div>
       </div>
@@ -295,11 +310,11 @@ function toggleNoteSelection(noteId) {
               <input v-model="formData.image_url" type="text" class="field-input" />
             </div>
           </div>
-          <div class="field-checks">
+          <div class="field-checks" v-if="authStore.isAdmin">
             <label class="check-label">
               <input type="checkbox" v-model="formData.is_published" /> Veröffentlicht
             </label>
-            <label class="check-label" v-if="authStore.isAdmin">
+            <label class="check-label">
               <input type="checkbox" v-model="formData.is_featured" /> Featured
             </label>
           </div>

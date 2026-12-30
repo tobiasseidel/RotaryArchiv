@@ -112,6 +112,11 @@ const routes = [
     component: () => import('@/views/V02Story.vue'),
     meta: { requiresAuth: true }
   },
+  {
+    path: '/ueber',
+    name: 'about',
+    component: () => import('@/views/V20About.vue')
+  },
   // Phase 2 (auskommentierte Platzhalter)
   // { path: '/epochen', name: 'epochs', component: () => import('@/views/V02Epochs.vue') },
   // { path: '/karte', name: 'map', component: () => import('@/views/V06Map.vue') },
@@ -119,7 +124,11 @@ const routes = [
   // { path: '/geschichte-einreichen', name: 'story-submit', component: () => import('@/views/V09StorySubmit.vue') },
   // { path: '/korrektur-einreichen', name: 'correction-submit', component: () => import('@/views/V10CorrectionSubmit.vue') },
   // { path: '/profil', name: 'profile', component: () => import('@/views/V11Profile.vue') },
-  // { path: '/ueber', name: 'about', component: () => import('@/views/V12About.vue') }
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'not-found',
+    component: () => import('@/views/V21NotFound.vue')
+  }
 ]
 
 export const router = createRouter({

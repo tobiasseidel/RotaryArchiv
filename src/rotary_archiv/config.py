@@ -118,6 +118,11 @@ class Settings(BaseSettings):
     # (nginx-frontend.conf und NPM: 512m).
     max_upload_bytes: int = 512 * 1024 * 1024
 
+    # Gleichzeitige Preview-Renderings (PDF -> Bild). Eigener kleiner
+    # Threadpool, damit viele Seiten-Thumbnails nicht den allgemeinen
+    # FastAPI-Threadpool belegen und /auth/me & Co. haengen bleiben.
+    preview_render_workers: int = 2
+
     # Reverse-Proxy-Vertrauen fuer X-Forwarded-For/Proto: nur Verbindungen
     # von diesen Adressen duerfen Client-IP-Header setzen. Standard sind
     # Loopback und die Docker-Brueckennetze (dort laufen NPM und der innere

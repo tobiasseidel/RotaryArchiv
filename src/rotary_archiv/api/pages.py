@@ -2,6 +2,8 @@
 API Endpoints für Dokument-Seiten
 """
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import logging
@@ -15,6 +17,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import String, cast, func, or_
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 try:
     from PIL import Image
@@ -1127,15 +1130,13 @@ def _write_preview_cache(cache_path: Path, img) -> None:
             tmp_path.unlink()
 
 
-@router.get("/{page_id}/preview")
-def get_page_preview(
+def _build_page_preview(
     page_id: int,
-    thumbnail: bool = False,
-    db: Session = Depends(get_db),
-    _user=Depends(require_page_view),
+    thumbnail: bool,
+    db: Session,
 ):
     """
-    Hole Vorschau-Bild einer Seite (gecacht)
+    Hole Vorschau-Bild einer Seite (gecacht) -- synchrone Render-Logik.
 
     Die Cache-Datei liegt unter `data/preview_cache/` und trägt alle
     Render-Parameter im Namen (`preview_{page_id}_{deskew*100}[_thumb].png`),
@@ -1154,7 +1155,7 @@ def get_page_preview(
     # Parameter, die das gerenderte Bild beeinflussen → alle im Cache-Namen
     deskew = page.deskew_angle or 0.0
     make_thumb = bool(thumbnail and PIL_AVAILABLE)
-    cache_name = f"preview_{page_id}_{int(round(deskew * 100))}"
+    cache_name = f"preview_{page_id}_{round(deskew * 100)}"
     if make_thumb:
         cache_name += "_thumb"
     cache_path = _preview_cache_dir() / f"{cache_name}.png"
@@ -1177,9 +1178,13 @@ def get_page_preview(
         _write_preview_cache(cache_path, img)
         return _png_response()
 
+    # Thumbnails brauchen keine 150-dpi-Zwischenstufe: 72 dpi reichen
+    # fuer 200 px Vorschaubilder deutlich schneller.
+    render_dpi = 72 if make_thumb else 150
+
     # Wenn deskew_angle gesetzt: laden, begradigen (Drehpunkt 0,0), ggf. Thumbnail, ausliefern
     if page.deskew_angle is not None:
-        img = _load_page_as_pil(page, db, dpi=150)
+        img = _load_page_as_pil(page, db, dpi=render_dpi)
         img = deskew_image(img, page.deskew_angle)
         if make_thumb:
             from src.rotary_archiv.utils.pdf_utils import create_page_thumbnail
@@ -1234,7 +1239,7 @@ def get_page_preview(
 
             from src.rotary_archiv.utils.pdf_utils import extract_page_as_image
 
-            img = extract_page_as_image(str(pdf_path), page.page_number, dpi=150)
+            img = extract_page_as_image(str(pdf_path), page.page_number, dpi=render_dpi)
 
             # Wenn Thumbnail gewünscht
             if make_thumb:
@@ -1264,7 +1269,7 @@ def get_page_preview(
                 convert_kwargs = {
                     "first_page": page.page_number,
                     "last_page": page.page_number,
-                    "dpi": 150,
+                    "dpi": render_dpi,
                 }
                 if settings.poppler_path:
                     poppler_path = Path(settings.poppler_path)
@@ -1330,6 +1335,54 @@ def get_page_preview(
     )
 
 
+# Eigener, kleiner Executor nur fuer Preview-Renderings. Cache-Treffer
+# werden direkt auf dem Event-Loop-Pfad ausgeliefert; nur echte
+# Cache-Misses (Poppler/Pillow) landen hier und haengen damit nicht den
+# allgemeinen FastAPI-Threadpool fuer /auth/me, Jobs usw. zu.
+_PREVIEW_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, settings.preview_render_workers),
+    thread_name_prefix="preview-render",
+)
+
+
+@router.get("/{page_id}/preview")
+async def get_page_preview(
+    page_id: int,
+    thumbnail: bool = False,
+    db: Session = Depends(get_db),
+    _user=Depends(require_page_view),
+):
+    """Vorschau-Bild einer Seite (gecacht, Renderings parallel begrenzt)."""
+    page = await run_in_threadpool(
+        lambda: db.query(DocumentPage).filter(DocumentPage.id == page_id).first()
+    )
+    if not page:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Seite nicht gefunden"
+        )
+
+    deskew = page.deskew_angle or 0.0
+    make_thumb = bool(thumbnail and PIL_AVAILABLE)
+    cache_name = f"preview_{page_id}_{round(deskew * 100)}"
+    if make_thumb:
+        cache_name += "_thumb"
+    cache_path = _preview_cache_dir() / f"{cache_name}.png"
+
+    # Cache-Treffer ohne Wartezeit in der Render-Queue.
+    if cache_path.exists():
+        return FileResponse(
+            path=str(cache_path),
+            media_type="image/png",
+            filename=f"page_{page.page_number}{'_thumb' if make_thumb else ''}.png",
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
+
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        _PREVIEW_EXECUTOR, _build_page_preview, page_id, thumbnail, db
+    )
+
+
 def _load_page_as_pil(page: DocumentPage, db: Session, dpi: int = 150) -> "Image.Image":
     """Lädt eine DocumentPage als PIL Image. Erfordert PIL; bei PDF pdf2image."""
     if not PIL_AVAILABLE:
@@ -1359,7 +1412,7 @@ def _load_page_as_pil(page: DocumentPage, db: Session, dpi: int = 150) -> "Image
     if not fp.exists():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Seiten-Datei nicht gefunden: {fp}",
+            detail="Seiten-Datei nicht gefunden",
         )
     is_img = (
         page.file_type

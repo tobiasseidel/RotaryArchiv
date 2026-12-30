@@ -69,7 +69,7 @@ async function handleLogout() {
 
     <footer class="footer">
       <div class="footer-inner">
-        <p class="stats">42 Personen erschlossen</p>
+        <p class="stats">Digitales Archiv des Rotary Clubs Dresden</p>
         <RouterLink to="/ueber" class="footer-link">Über das Projekt</RouterLink>
       </div>
     </footer>

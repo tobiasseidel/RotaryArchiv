@@ -1,9 +1,13 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { useAdminStore } from '@/stores/admin'
+import { useAuthStore } from '@/stores/auth'
 import AdminLayout from '@/components/AdminLayout.vue'
 
 const adminStore = useAdminStore()
+const authStore = useAuthStore()
+// Batch-Aktionen und Priorisierung verlangen OCR_JOB_MANAGE (Admin/Editor).
+const canManageJobs = computed(() => authStore.isEditor)
 
 const statusFilter = ref(null)
 const selectedJobs = ref([])
@@ -123,7 +127,7 @@ function formatDate(dateStr) {
           </option>
         </select>
 
-        <div v-if="selectedJobs.length > 0" class="batch-actions">
+        <div v-if="canManageJobs && selectedJobs.length > 0" class="batch-actions">
           <span class="selection-count">{{ selectedJobs.length }} ausgewählt</span>
           <button @click="handleBatchCancel" class="batch-btn">Abbrechen</button>
           <button @click="handleBatchRestart" class="batch-btn">Neustart</button>
@@ -142,7 +146,7 @@ function formatDate(dateStr) {
         <table class="job-table">
           <thead>
             <tr>
-              <th class="col-check">
+              <th v-if="canManageJobs" class="col-check">
                 <input
                   type="checkbox"
                   :checked="selectedJobs.length === adminStore.jobs.length"
@@ -161,7 +165,7 @@ function formatDate(dateStr) {
           </thead>
           <tbody>
             <tr v-for="job in adminStore.jobs" :key="job.id">
-              <td class="col-check">
+              <td v-if="canManageJobs" class="col-check">
                 <input
                   type="checkbox"
                   :checked="selectedJobs.includes(job.id)"
@@ -181,7 +185,7 @@ function formatDate(dateStr) {
               <td class="col-created">{{ formatDate(job.created_at) }}</td>
               <td class="col-actions">
                 <button
-                  v-if="job.status === 'PENDING'"
+                  v-if="canManageJobs && job.status === 'PENDING'"
                   @click="handlePrioritize(job.id)"
                   class="action-btn"
                   title="Priorisieren"
